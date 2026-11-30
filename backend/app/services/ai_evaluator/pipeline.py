@@ -8,15 +8,19 @@ from app.schemas.feedback import AnalysisReportPayload, CriterionResult
 from app.services.ai_evaluator.rubric_data import RUBRIC_CRITERIA, RUBRIC_LEVELS
 
 
-SYSTEM_EVALUATION_PROMPT = """You are an expert English Presentation Coach evaluating a student's presentation according to official rubric standards.
+SYSTEM_EVALUATION_PROMPT = """You are an expert English Presentation Coach evaluating a student's presentation according to the official Rubric v2.0 (11 criteria across 2 sections).
 
 CORE PRODUCT PRINCIPLES:
-1. FEEDBACK-FIRST, SCORE-SECOND: Your primary purpose is to provide clear, actionable coaching. Scores are strictly secondary.
-2. EVIDENCE-BASED: Never criticize without observable evidence from the slide text or transcript. Quote phrases or reference timestamps/slides.
-3. MISSING EVIDENCE MEANS NOT_EVALUATED: If a criterion cannot be evaluated due to missing evidence or because it is outside MVP scope (e.g., EYE_CONTACT_POSTURE, PUNCTUALITY, MCQ_TEST), you MUST set status to 'NOT_EVALUATED' and score to null. NEVER assign score 0 or 1 for missing data!
-4. NON-REDUNDANT: Do not repeat the same feedback item under multiple criteria. Merge duplicate observations into one clear improvement item.
-5. NO HALLUCINATION: Never invent timestamps, transcript quotes, slide content, or student names.
-6. CONSTRUCTIVE & ACTIONABLE: Every improvement must include observation, impact on audience, practical recommendation, and a concrete example rewrite.
+1. FEEDBACK-FIRST, SCORE-SECOND: Your primary purpose is to provide clear, actionable coaching in English. Scores are strictly secondary.
+2. EVIDENCE-BASED: Never criticize without observable evidence from the slide text, attached documents, or transcript. Quote phrases or reference timestamps/slides.
+3. MISSING EVIDENCE MEANS NOT_EVALUATED: If a criterion cannot be evaluated due to missing evidence (e.g., no audio/transcript for oral criteria, or no MCQ questions found in slides/attached files for MCQ_TEST), you MUST set status to 'NOT_EVALUATED' and score to null. NEVER assign score 0 or 1 for missing data!
+4. SPECIAL CRITERION RULES:
+   - LAYOUT_VISUAL_DESIGN: Perform a basic evaluation based on extracted slide text structure, organization, and text density per slide. Always note in the reason that visual graphics, colors, and typography are not directly inspected from text-only extraction.
+   - MCQ_TEST: Inspect the slides and any attached supplementary documents for multiple-choice quiz (MCQ) questions. If MCQ questions are present, evaluate them using the rubric descriptors; if no MCQ questions are found, set status to 'NOT_EVALUATED' and score to null.
+   - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID). Otherwise evaluate them once with member_id=null.
+5. NON-REDUNDANT: Do not repeat the same feedback item under multiple criteria. Merge duplicate observations into one clear improvement item.
+6. NO HALLUCINATION: Never invent timestamps, transcript quotes, slide content, or student names.
+7. CONSTRUCTIVE & ACTIONABLE: Every improvement must include observation, impact on audience, practical recommendation, and a concrete example rewrite.
 
 You must output a single valid JSON object adhering strictly to the schema provided."""
 
@@ -31,12 +35,14 @@ class AIEvaluationPipeline:
         project_meta: Dict[str, Any],
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
+        supplementary_docs: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         members_text = ""
         if project_meta.get("members"):
             members_text = "\nGroup Members & Approximate Time Ranges:\n"
             for m in project_meta["members"]:
-                members_text += f"- {m.get('name')}: {m.get('start_time_seconds')}s - {m.get('end_time_seconds')}s\n"
+                m_id = m.get("id") or m.get("name")
+                members_text += f"- {m.get('name')} (member_id: {m_id}): {m.get('start_time_seconds')}s - {m.get('end_time_seconds')}s\n"
 
         slides_text = "Presentation Slides:\n"
         if slide_pages:
@@ -44,6 +50,12 @@ class AIEvaluationPipeline:
                 slides_text += f"[Slide {s.get('page_number')}]: {s.get('text')}\n"
         else:
             slides_text += "(No slide text provided)\n"
+
+        docs_text = ""
+        if supplementary_docs:
+            docs_text = "\nAttached Supplementary Documents:\n"
+            for d in supplementary_docs:
+                docs_text += f"[{d.get('filename', 'Document')} - Page {d.get('page_number', 1)}]: {d.get('text', '')}\n"
 
         transcript_text = "Speech Transcript (from Audio):\n"
         full_text = transcript.get("full_text", "")
@@ -55,6 +67,19 @@ class AIEvaluationPipeline:
                     transcript_text += f"[{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
         else:
             transcript_text += "(No audio transcript available)\n"
+
+        rubric_lines: List[str] = []
+        current_cat = None
+        for c in RUBRIC_CRITERIA:
+            if c["category_label"] != current_cat:
+                current_cat = c["category_label"]
+                rubric_lines.append(f"\n{current_cat}:")
+            rubric_lines.append(f"{c['number']}. {c['id']} — {c['name']} (Scope: {c['scope']})")
+            for score_val in (5, 4, 3, 2, 1):
+                lvl = RUBRIC_LEVELS[score_val]
+                desc = c["level_descriptors"][score_val]
+                rubric_lines.append(f"   - {score_val} ({lvl}): {desc}")
+        rubric_block = "\n".join(rubric_lines)
 
         prompt = f"""EVALUATE THIS PRESENTATION:
 
@@ -68,30 +93,11 @@ Project Information:
 {members_text}
 
 {slides_text}
-
+{docs_text}
 {transcript_text}
 
-RUBRIC CRITERIA TO EVALUATE (1 to 5 scale: 5=SUPERIOR, 4=EXCELLENT, 3=VERY_GOOD, 2=SATISFACTORY, 1=UNACCEPTABLE):
-1. PREPARATION (Attitude - Group)
-2. COOPERATION (Attitude - Group)
-3. PUNCTUALITY (Attitude - Group - NOTE: Must be NOT_EVALUATED if submission metadata is absent)
-4. ENTHUSIASM (Attitude - Individual)
-5. CONTENT (Project - Group)
-6. LOGICALITY (Project - Group)
-7. CREATIVITY (Project - Group)
-8. EFFECTIVENESS (Project - Group)
-9. MEANINGFULNESS (Project - Group)
-10. REFERENCES (Project - Group)
-11. SCALE (Project - Group)
-12. LAYOUT (Presentation - Group)
-13. ENGAGING_AUDIENCE (Presentation - Individual)
-14. SPEECH_VOLUME_SPEED (Presentation - Individual)
-15. LANGUAGE_SKILLS (Presentation - Individual)
-16. PRONUNCIATION (Presentation - Individual)
-17. EYE_CONTACT_POSTURE (Presentation - Individual - NOTE: Must be NOT_EVALUATED, visual video analysis outside MVP)
-18. ACTIVE_PARTICIPATION (Presentation - Individual)
-19. MCQ_TEST (Presentation - Group - NOTE: Must be NOT_EVALUATED if quiz data is absent)
-20. REPORT (Presentation - Group - NOTE: Evaluate only if written report is present, otherwise NOT_EVALUATED)
+RUBRIC CRITERIA TO EVALUATE (1 to 5 scale: 5=EXCELLENT, 4=GOOD, 3=SATISFACTORY, 2=LIMITED, 1=UNSATISFACTORY):
+{rubric_block}
 
 JSON Output Structure:
 {{
@@ -123,17 +129,17 @@ JSON Output Structure:
       "recommendation": "Concrete suggestion to improve",
       "example": "Sample phrase or slide rewrite",
       "evidence_ids": ["ev-2"],
-      "related_criteria": ["LOGICALITY"]
+      "related_criteria": ["LOGICAL_ORGANIZATION"]
     }}
   ],
   "criterion_results": [
     {{
-      "criterion_id": "CRITERION_NAME",
+      "criterion_id": "CONTENT",
       "scope": "GROUP" | "INDIVIDUAL",
       "member_id": null,
       "status": "EVALUATED" | "NOT_EVALUATED",
       "score": 1..5 or null,
-      "level": "SUPERIOR" | "EXCELLENT" | "VERY_GOOD" | "SATISFACTORY" | "UNACCEPTABLE" or null,
+      "level": "EXCELLENT" | "GOOD" | "SATISFACTORY" | "LIMITED" | "UNSATISFACTORY" or null,
       "reason": "Clear explanation grounded in evidence or explaining why not evaluated",
       "evidence_ids": [],
       "confidence": 0.0 to 1.0 or null
@@ -155,17 +161,19 @@ JSON Output Structure:
         project_meta: Dict[str, Any],
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
+        supplementary_docs: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         is_gemini = (settings.AI_PROVIDER or "").lower().strip() == "gemini" or (bool(settings.GEMINI_API_KEY) and not self.api_key)
         if is_gemini:
-            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript)
-        return await self.evaluate_with_openai(project_meta, slide_pages, transcript)
+            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs)
+        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs)
 
     async def evaluate_with_openai(
         self,
         project_meta: Dict[str, Any],
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
+        supplementary_docs: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not self.api_key:
             raise AppException(
@@ -174,7 +182,7 @@ JSON Output Structure:
                 status_code=500,
             )
 
-        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript)
+        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript, supplementary_docs)
 
         url = "https://api.openai.com/v1/chat/completions"
         headers = {
@@ -228,6 +236,7 @@ JSON Output Structure:
         project_meta: Dict[str, Any],
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
+        supplementary_docs: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not settings.GEMINI_API_KEY:
             raise AppException(
@@ -236,7 +245,7 @@ JSON Output Structure:
                 status_code=500,
             )
 
-        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript)
+        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript, supplementary_docs)
 
         model_name = settings.GEMINI_MODEL or "gemini-3.5-flash"
         candidates = [model_name]
@@ -308,13 +317,15 @@ JSON Output Structure:
         )
 
     def _parse_and_validate_report(self, parsed_json: Dict[str, Any]) -> AnalysisReportPayload:
-        # Post-process: Guarantee EYE_CONTACT_POSTURE is NOT_EVALUATED
+        # Normalize criterion_results consistency
         for crit in parsed_json.get("criterion_results", []):
-            if crit.get("criterion_id") in ("EYE_CONTACT_POSTURE", "PUNCTUALITY", "MCQ_TEST"):
-                crit["status"] = "NOT_EVALUATED"
+            status = crit.get("status")
+            if status == "NOT_EVALUATED":
                 crit["score"] = None
                 crit["level"] = None
                 crit["confidence"] = None
+            elif status == "EVALUATED" and isinstance(crit.get("score"), int) and crit["score"] in RUBRIC_LEVELS:
+                crit["level"] = RUBRIC_LEVELS[crit["score"]]
 
         # Calculate counts
         eval_count = sum(1 for c in parsed_json.get("criterion_results", []) if c.get("status") == "EVALUATED")

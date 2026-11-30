@@ -1,143 +1,119 @@
-# Rubric Specification --- MVP
+# Rubric Specification --- MVP (v2.0)
 
-Version: 1.0\
-Status: Provisional mapping; official rubric wording must be confirmed.
+Version: 2.0\
+Status: Approved 11-Criteria Project Presentation Assessment Rubric.
 
 ## 1. Source rubric
 
-The supplied rubric contains 20 criteria across Attitude, Project and
-Presentation, each with five levels: - Superior = 5 - Excellent = 4 -
-Very good = 3 - Satisfactory = 2 - Unacceptable = 1
+The official rubric contains **11 criteria** across **2 sections**, each
+scored on a five-level scale:
 
-The source rubric's criterion names and score scale are authoritative.
-The MVP must not silently invent official level descriptors.
+-   **Excellent** = 5 (`EXCELLENT`)
+-   **Good** = 4 (`GOOD`)
+-   **Satisfactory** = 3 (`SATISFACTORY`)
+-   **Limited** = 2 (`LIMITED`)
+-   **Unsatisfactory** = 1 (`UNSATISFACTORY`)
 
-## 2. Required structured criterion fields
+Missing or insufficient evidence must never be converted to score 0 or 1;
+it must be marked `NOT_EVALUATED` with `score: null`.
 
-Each criterion should be represented as:
+## 2. Criterion inventory & scope mapping
 
-``` json
-{
-  "id": "LOGICALITY",
-  "name": "Logicality",
-  "category": "PROJECT",
-  "scope": ["GROUP"],
-  "required_inputs": ["SLIDE_TEXT", "TRANSCRIPT"],
-  "level_descriptors": null,
-  "mvp_supported": true,
-  "limitations": []
-}
-```
+### I. Content and Presentation Design (Group Scope)
 
-`level_descriptors: null` means the official rubric does not provide
-criterion-specific descriptions. A provisional descriptor may be drafted
-for testing but must be labelled provisional and approved by the rubric
-owner before formal scoring.
+  -------------------------------------------------------------------------------
+  #   ID                       Criterion                     MVP Evidence / Notes
+  --- ------------------------ ----------------------------- --------------------
+  1   `CONTENT`                Content                       Slide text,
+                                                             transcript, project
+                                                             objectives
 
-## 3. Initial criterion inventory
+  2   `LOGICAL_ORGANIZATION`   Logical Organization and      Slide sequence,
+                               Coherence                     transcript flow &
+                                                             transitions
 
-  ---------------------------------------------------------------------------
-  Category          Criterion         Potential evidence    MVP status
-  ----------------- ----------------- --------------------- -----------------
-  Attitude          Preparation       Slide completeness,   Partial
-                                      organization,         
-                                      supplied preparation  
-                                      evidence              
+  3   `CREATIVITY_ORIGINALITY` Creativity and Originality    Slide text,
+                                                             transcript examples,
+                                                             approach novelty
 
-  Attitude          Cooperation       Transitions and       Limited
-                                      attributable          
-                                      interaction           
+  4   `SIGNIFICANCE_RELEVANCE` Significance and Relevance    Topic context,
+                                                             real-life
+                                                             connections,
+                                                             takeaways
 
-  Attitude          Punctuality       Submission/schedule   Not supported
-                                      metadata              without metadata
+  5   `SCALE_FEASIBILITY`      Scale and feasibility         Project scope,
+                                                             objectives, expected
+                                                             duration
 
-  Attitude          Enthusiasm        Observable vocal      Limited
-                                      delivery only; avoid  
-                                      inner-state inference 
+  6   `REFERENCES_SOURCES`     References and Sources        Citations/sources in
+                                                             slides, attached
+                                                             docs, or speech
 
-  Project           Content           Slide text +          Supported
-                                      transcript +          
-                                      objectives            
+  7   `LAYOUT_VISUAL_DESIGN`   Layout and Visual Design      Basic evaluation
+                                                             from extracted slide
+                                                             text structure &
+                                                             density; visual
+                                                             graphics/colors are
+                                                             outside MVP text
+                                                             extraction
+  -------------------------------------------------------------------------------
 
-  Project           Logicality        Slide sequence +      Supported
-                                      transcript            
+### II. Oral Presentation and Audience Engagement
 
-  Project           Creativity        Novelty relative to   Limited
-                                      topic/context         
+  ----------------------------------------------------------------------------------
+  #    ID                    Criterion                 Scope        MVP Evidence /
+                                                                    Notes
+  ---- --------------------- ------------------------- ------------ ----------------
+  8    `AUDIENCE_ENGAGEMENT` Audience engagement       `INDIVIDUAL` Transcript
+                                                                    questions,
+                                                                    interactive
+                                                                    prompts,
+                                                                    audience address
+                                                                    (per member when
+                                                                    time ranges
+                                                                    exist)
 
-  Project           Effectiveness     Evidence of objective Partial
-                                      achievement/results   
+  9    `SPEECH_PACE`         Speech Pace               `INDIVIDUAL` Audio/transcript
+                                                                    pacing, pauses,
+                                                                    fluency (per
+                                                                    member when time
+                                                                    ranges exist)
 
-  Project           Meaningfulness    Topic context and     Partial
-                                      stated value          
+  10   `LANGUAGE_SKILLS`     Language Skills           `INDIVIDUAL` Transcript
+                                                                    vocabulary,
+                                                                    grammar,
+                                                                    clarity,
+                                                                    pronunciation
+                                                                    cues (per member
+                                                                    when time ranges
+                                                                    exist)
 
-  Project           References        References visible in Supported if
-                                      slides/report         supplied
+  11   `MCQ_TEST`            Multiple-Choice Quiz      `GROUP`      Evaluated only
+                             (MCQ Test)                             if MCQ questions
+                                                                    are found in
+                                                                    slides or
+                                                                    attached files;
+                                                                    otherwise
+                                                                    `NOT_EVALUATED`
+  ----------------------------------------------------------------------------------
 
-  Project           Scale             Project               Requires metadata
-                                      scope/requirements    
+## 3. Not Evaluated policy
 
-  Presentation      Layout            Slide text and basic  Partial
-                                      page structure        
-
-  Presentation      Engaging the      Interaction evidence; Limited
-                    audience          audience reaction may 
-                                      be absent             
-
-  Presentation      Speech volume &   Audio signal / speech Supported where
-                    Speed             analysis              audio quality
-                                                            permits
-
-  Presentation      Language skills   Transcript            Supported
-
-  Presentation      Pronunciation     Audio; transcript     Partial
-                                      alone is insufficient 
-
-  Presentation      Eye contact &     Video visual analysis Out of MVP
-                    Posture                                 
-
-  Presentation      Active            Attributable evidence Limited
-                    participation     and task context      
-
-  Presentation      MCQ test          Actual test and       Not supported
-                                      results               without data
-
-  Presentation      Report            Uploaded report       Supported only if
-                                                            supplied
-  ---------------------------------------------------------------------------
-
-## 4. Group/individual mapping
-
-This mapping is a product proposal, not an official interpretation: -
-Group: shared project/presentation artifact criteria. - Individual:
-speech delivery and language criteria where attribution is reliable. -
-Mixed: preparation, cooperation, active participation and MCQ may need
-both levels depending on evidence. - Punctuality is generally
-project/submission-level unless the source rubric defines otherwise.
-
-## 5. Not Evaluated policy
-
-Use `NOT_EVALUATED` when: - Required source is absent. - Source is
-unreadable or too poor quality. - Criterion is outside MVP scope. -
-Evidence cannot be attributed reliably. - Rubric meaning is ambiguous
-and no approved descriptor exists.
+Use `NOT_EVALUATED` when:
+-   Required source is absent (e.g., no audio/transcript for oral
+    criteria, or no MCQ questions in slides/attached files for `MCQ_TEST`).
+-   Source is unreadable or too poor quality.
+-   Individual attribution is impossible due to missing or ambiguous
+    member time ranges (or evaluate at `GROUP` level only when project
+    type is `INDIVIDUAL`).
 
 Never use score 0 as a substitute. Do not assign 1 merely because
 evidence is missing.
 
-## 6. Provisional descriptor workflow
+## 4. Score aggregation
 
-For each criterion: 1. Ask rubric owner/teacher to define observable
-behavior for levels 1--5. 2. Keep descriptors mutually distinguishable
-and criterion-specific. 3. Add examples of evidence and borderline
-cases. 4. Review against sample presentations. 5. Version the rubric. 6.
-Store immutable rubric snapshot with each Evaluation.
-
-## 7. Score aggregation
-
-For evaluated criteria set E: - Earned points = sum of criterion
-scores. - Available points = 5 × number of evaluated criteria. - Display
-as `earned / available` and `evaluated_count / total_count`. - Do not
-normalize partial results to 100. - Group and individual reports must
-make scope clear. Do not add group and individual scores together if
-that double-counts shared criteria.
+For evaluated criteria set E:
+-   Earned points = sum of criterion scores.
+-   Available points = 5 × number of evaluated criteria.
+-   Display as `earned / available` and `evaluated_count / total_count`.
+-   Do not normalize partial results to 100.

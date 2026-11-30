@@ -119,7 +119,7 @@ export interface CriterionResult {
   member_id?: string | null
   status: 'EVALUATED' | 'NOT_EVALUATED' | 'PENDING'
   score: number | null
-  level: 'SUPERIOR' | 'EXCELLENT' | 'VERY_GOOD' | 'SATISFACTORY' | 'UNACCEPTABLE' | null
+  level: 'EXCELLENT' | 'GOOD' | 'SATISFACTORY' | 'LIMITED' | 'UNSATISFACTORY' | null
   reason: string
   evidence_ids: string[]
   confidence: number | null

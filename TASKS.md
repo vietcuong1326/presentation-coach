@@ -92,6 +92,33 @@ Mark tasks only after testing.
     -   Acceptance: user can create, evaluate, chat, sign out and return
         to old report.
 
+## Rubric v2.0 Migration (11-Criteria Assessment Rubric)
+
+-   [x] R2-01 Update rubric specification docs (`RUBRIC_SPECIFICATION.md`, `AI_EVALUATION.md`).
+    -   Acceptance: docs reflect the 11 criteria across 2 sections, 5-level scale
+        (`EXCELLENT`, `GOOD`, `SATISFACTORY`, `LIMITED`, `UNSATISFACTORY`),
+        and `NOT_EVALUATED` rules.
+-   [x] R2-02 Replace `RUBRIC_CRITERIA` and `RUBRIC_LEVELS` in `rubric_data.py` with Rubric v2.0.
+    -   Acceptance: all 11 criteria include official 1-5 level descriptors,
+        category (`CONTENT_AND_DESIGN` / `ORAL_AND_ENGAGEMENT`), and scope
+        (`GROUP` for 1-7 & 11; `INDIVIDUAL` for 8-10).
+-   [x] R2-03 Update Pydantic schemas and `rubric_version` to `v2.0`.
+    -   Acceptance: `CriterionResult.level` validates the 5 new levels; new
+        evaluations and reports persist `rubric_version = "v2.0"`.
+-   [x] R2-04 Update AI evaluation pipeline and Chat Coach language instruction.
+    -   Acceptance: pipeline injects the 11 criteria and 1-5 descriptors from
+        `rubric_data.py`; `MCQ_TEST` evaluates if quiz content is found in
+        slides/files else returns `NOT_EVALUATED`; `LAYOUT_VISUAL_DESIGN`
+        evaluates text structure/density with visual limitation note;
+        criteria 8-10 evaluate `INDIVIDUAL` when group members exist; Chat
+        Coach defaults to English and replies in Vietnamese when requested.
+-   [x] R2-05 Update frontend rubric display (`client.ts`, `EvaluationReport.tsx`).
+    -   Acceptance: Rubric Breakdown displays full criterion names grouped by
+        Section I & II and formats the new 5-level labels.
+-   [x] R2-06 Update and run backend tests and frontend build.
+    -   Acceptance: `pytest` passes all unit/integration tests for Rubric
+        v2.0 and `npm run build` succeeds without TypeScript errors.
+
 ## Day 7 --- Deployment
 
 -   [ ] D7-01 Deploy FastAPI backend.

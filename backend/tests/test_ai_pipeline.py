@@ -30,8 +30,8 @@ def make_valid_report_dict():
             "headline": "Well organized presentation with clear delivery.",
             "overall_feedback": "The presentation effectively introduces key concepts with strong slide alignment.",
             "evidence_coverage": {
-                "evaluated_criteria": 16,
-                "not_evaluated_criteria": 4,
+                "evaluated_criteria": 10,
+                "not_evaluated_criteria": 1,
             },
         },
         "strengths": [
@@ -54,7 +54,7 @@ def make_valid_report_dict():
                 "recommendation": "Add a connective phrase when advancing slides.",
                 "example": "Having explored the challenge, let's now examine our proposed solution.",
                 "evidence_ids": ["ev-2"],
-                "related_criteria": ["LOGICALITY"],
+                "related_criteria": ["LOGICAL_ORGANIZATION"],
             }
         ],
         "criterion_results": [
@@ -64,19 +64,19 @@ def make_valid_report_dict():
                 "member_id": None,
                 "status": "EVALUATED",
                 "score": 4,
-                "level": "EXCELLENT",
+                "level": "GOOD",
                 "reason": "Comprehensive coverage of topic objectives.",
                 "evidence_ids": ["ev-1"],
                 "confidence": 0.9,
             },
             {
-                "criterion_id": "EYE_CONTACT_POSTURE",
-                "scope": "INDIVIDUAL",
+                "criterion_id": "MCQ_TEST",
+                "scope": "GROUP",
                 "member_id": None,
                 "status": "NOT_EVALUATED",
                 "score": None,
                 "level": None,
-                "reason": "Visual video analysis is outside MVP scope.",
+                "reason": "No MCQ test questions were found in slides or attached files.",
                 "evidence_ids": [],
                 "confidence": None,
             },
@@ -151,7 +151,7 @@ class MockEvaluationRepository(EvaluationRepository):
                 "project_id": PROJECT_ID,
                 "user_id": USER_A_ID,
                 "status": "PENDING",
-                "rubric_version": "v1.0",
+                "rubric_version": "v2.0",
                 "created_at": "2026-11-21T12:00:00Z",
             }
         }
@@ -164,7 +164,7 @@ class MockEvaluationRepository(EvaluationRepository):
             "project_id": project_id,
             "user_id": user_id,
             "status": "PENDING",
-            "rubric_version": "v1.0",
+            "rubric_version": "v2.0",
             "created_at": "2026-11-21T12:00:00Z",
         }
         self.evaluations_db[EVAL_ID] = rec
@@ -420,3 +420,68 @@ async def test_gemini_transcription_and_evaluation_switch(monkeypatch):
         transcript={"full_text": "Hello world", "segments": []},
     )
     assert rep.evaluation_summary.headline == valid_rep["evaluation_summary"]["headline"]
+
+
+def test_rubric_v2_structure_and_prompt():
+    from app.services.ai_evaluator.rubric_data import RUBRIC_CRITERIA, RUBRIC_LEVELS, RUBRIC_VERSION
+
+    assert RUBRIC_VERSION == "v2.0"
+    assert len(RUBRIC_CRITERIA) == 11
+    assert RUBRIC_LEVELS == {
+        5: "EXCELLENT",
+        4: "GOOD",
+        3: "SATISFACTORY",
+        2: "LIMITED",
+        1: "UNSATISFACTORY",
+    }
+    for crit in RUBRIC_CRITERIA:
+        assert set(crit["level_descriptors"].keys()) == {1, 2, 3, 4, 5}
+
+    pipeline = AIEvaluationPipeline()
+    prompt = pipeline.build_user_prompt(
+        project_meta={"title": "AI Demo", "presentation_type": "GROUP", "members": [{"id": "m1", "name": "Alice", "start_time_seconds": 0, "end_time_seconds": 60}]},
+        slide_pages=[{"page_number": 1, "text": "Intro slide"}],
+        transcript={"full_text": "Hello everyone", "segments": []},
+        supplementary_docs=[{"filename": "quiz.pdf", "page_number": 1, "text": "Q1: What is AI? A) ... B) ..."}],
+    )
+    assert "LOGICAL_ORGANIZATION" in prompt
+    assert "MCQ_TEST" in prompt
+    assert "quiz.pdf" in prompt
+    assert "5=EXCELLENT, 4=GOOD, 3=SATISFACTORY, 2=LIMITED, 1=UNSATISFACTORY" in prompt
+
+
+def test_parse_and_validate_report_allows_evaluated_mcq_and_normalizes_not_evaluated():
+    pipeline = AIEvaluationPipeline()
+    raw = make_valid_report_dict()
+    raw["criterion_results"][1] = {
+        "criterion_id": "MCQ_TEST",
+        "scope": "GROUP",
+        "member_id": None,
+        "status": "EVALUATED",
+        "score": 5,
+        "level": "EXCELLENT",
+        "reason": "Quiz questions are clear and aligned with key concepts.",
+        "evidence_ids": ["ev-3"],
+        "confidence": 0.92,
+    }
+    raw["criterion_results"].append(
+        {
+            "criterion_id": "SPEECH_PACE",
+            "scope": "INDIVIDUAL",
+            "member_id": "m1",
+            "status": "NOT_EVALUATED",
+            "score": 1,  # should be cleared to None
+            "level": "UNSATISFACTORY",  # should be cleared to None
+            "reason": "No audio uploaded.",
+            "evidence_ids": [],
+            "confidence": 0.2,
+        }
+    )
+    validated = pipeline._parse_and_validate_report(raw)
+    assert validated.criterion_results[1].status == "EVALUATED"
+    assert validated.criterion_results[1].score == 5
+    assert validated.criterion_results[2].status == "NOT_EVALUATED"
+    assert validated.criterion_results[2].score is None
+    assert validated.criterion_results[2].level is None
+    assert validated.evaluation_summary.evidence_coverage.evaluated_criteria == 2
+    assert validated.evaluation_summary.evidence_coverage.not_evaluated_criteria == 1

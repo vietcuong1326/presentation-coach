@@ -41,7 +41,7 @@ class CriterionResult(BaseModel):
     member_id: Optional[str] = None
     status: Literal["EVALUATED", "NOT_EVALUATED", "PENDING"]
     score: Optional[int] = Field(None, ge=1, le=5)
-    level: Optional[Literal["SUPERIOR", "EXCELLENT", "VERY_GOOD", "SATISFACTORY", "UNACCEPTABLE"]] = None
+    level: Optional[Literal["EXCELLENT", "GOOD", "SATISFACTORY", "LIMITED", "UNSATISFACTORY"]] = None
     reason: str
     evidence_ids: List[str] = []
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)

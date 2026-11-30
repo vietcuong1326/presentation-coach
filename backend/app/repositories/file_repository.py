@@ -38,7 +38,7 @@ class FileRepository:
                 "project_id": project_id,
                 "user_id": user_id,
                 "status": "PENDING",
-                "rubric_version": "v1.0",
+                "rubric_version": "v2.0",
             }
             create_res = await client.post(
                 url,

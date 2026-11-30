@@ -130,12 +130,12 @@ class MockEvaluationRepository(EvaluationRepository):
                         "impact": "Audience might lose track of the argument.",
                         "recommendation": "Use bridge sentences between topics.",
                         "example": "Now that we covered X, let's explore Y.",
-                        "related_criteria": ["LOGICALITY"],
+                        "related_criteria": ["LOGICAL_ORGANIZATION"],
                     }
                 ],
                 "criterion_results": [
                     {
-                        "criterion_id": "LOGICALITY",
+                        "criterion_id": "LOGICAL_ORGANIZATION",
                         "status": "EVALUATED",
                         "score": 3,
                         "level": "SATISFACTORY",

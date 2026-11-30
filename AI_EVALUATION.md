@@ -120,24 +120,24 @@ Explain the level with evidence. - Do not convert missing data to score
   ],
   "criterion_results": [
     {
-      "criterion_id": "LOGICALITY",
+      "criterion_id": "LOGICAL_ORGANIZATION",
       "scope": "GROUP",
       "member_id": null,
       "status": "EVALUATED",
-      "score": 3,
-      "level": "VERY_GOOD",
-      "reason": "The structure is understandable, but one transition is under-explained.",
+      "score": 4,
+      "level": "GOOD",
+      "reason": "The structure is generally well-organized, though one transition is under-explained.",
       "evidence_ids": ["ev-002"],
       "confidence": 0.82
     },
     {
-      "criterion_id": "EYE_CONTACT_POSTURE",
-      "scope": "INDIVIDUAL",
-      "member_id": "member-uuid",
+      "criterion_id": "MCQ_TEST",
+      "scope": "GROUP",
+      "member_id": null,
       "status": "NOT_EVALUATED",
       "score": null,
       "level": null,
-      "reason": "Visual behavior is outside MVP analysis scope.",
+      "reason": "No MCQ test questions were found in the uploaded slides or attached files.",
       "evidence_ids": [],
       "confidence": null
     }
@@ -164,29 +164,24 @@ respectful language. - Separate facts from interpretations.
 
 ## 6. Group vs individual
 
-### Group-level
+### Group-level (Rubric v2.0)
 
-Use for shared artifact/performance: - Content. - Logicality. -
-Creativity. - Effectiveness relative to stated objectives. -
-Meaningfulness. - References. - Scale, only when scope information is
-provided. - Slide layout. - Report quality, only if report uploaded.
+Use for shared artifact/performance (Section I & MCQ):
+-   Content (`CONTENT`)
+-   Logical Organization and Coherence (`LOGICAL_ORGANIZATION`)
+-   Creativity and Originality (`CREATIVITY_ORIGINALITY`)
+-   Significance and Relevance (`SIGNIFICANCE_RELEVANCE`)
+-   Scale and feasibility (`SCALE_FEASIBILITY`)
+-   References and Sources (`REFERENCES_SOURCES`)
+-   Layout and Visual Design (`LAYOUT_VISUAL_DESIGN` — basic text-structure/density evaluation with visual-limitation note)
+-   Multiple-Choice Quiz (`MCQ_TEST` — evaluated only when MCQ questions are present in slides or attached files)
 
-### Individual-level
+### Individual-level (Rubric v2.0)
 
-Use when attributable evidence exists: - Language skills. -
-Pronunciation. - Speech volume and speed. - Enthusiasm (limited
-observable delivery cues; avoid claims about inner emotion). -
-Individual audience engagement only if evidence supports it; MVP
-evidence may be insufficient.
-
-### Mixed / conditional
-
--   Preparation and cooperation require suitable evidence; do not infer
-    from presentation duration alone.
--   Punctuality requires schedule/submission metadata, not audio/video.
--   MCQ requires actual questions/results.
--   Active participation requires attributable evidence and must not be
-    equated with speaking time.
+Use when attributable evidence exists (Section II, criteria 8--10):
+-   Audience engagement (`AUDIENCE_ENGAGEMENT`)
+-   Speech Pace (`SPEECH_PACE`)
+-   Language Skills (`LANGUAGE_SKILLS`)
 
 User-provided time ranges are approximate. Do not treat them as verified
 speaker identification. If cross-talk or overlap makes attribution

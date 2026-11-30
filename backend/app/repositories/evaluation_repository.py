@@ -24,7 +24,7 @@ class EvaluationRepository:
             "project_id": project_id,
             "user_id": user_id,
             "status": "PENDING",
-            "rubric_version": "v1.0",
+            "rubric_version": "v2.0",
         }
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, json=payload, headers=self.headers)

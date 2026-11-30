@@ -31,6 +31,31 @@ import {
   ChevronUp,
 } from 'lucide-react'
 
+const RUBRIC_CRITERIA_META: Record<
+  string,
+  { number: number; name: string; section: 'I' | 'II' }
+> = {
+  CONTENT: { number: 1, name: 'Content', section: 'I' },
+  LOGICAL_ORGANIZATION: { number: 2, name: 'Logical Organization and Coherence', section: 'I' },
+  CREATIVITY_ORIGINALITY: { number: 3, name: 'Creativity and Originality', section: 'I' },
+  SIGNIFICANCE_RELEVANCE: { number: 4, name: 'Significance and Relevance', section: 'I' },
+  SCALE_FEASIBILITY: { number: 5, name: 'Scale and feasibility', section: 'I' },
+  REFERENCES_SOURCES: { number: 6, name: 'References and Sources', section: 'I' },
+  LAYOUT_VISUAL_DESIGN: { number: 7, name: 'Layout and Visual Design', section: 'I' },
+  AUDIENCE_ENGAGEMENT: { number: 8, name: 'Audience engagement', section: 'II' },
+  SPEECH_PACE: { number: 9, name: 'Speech Pace', section: 'II' },
+  LANGUAGE_SKILLS: { number: 10, name: 'Language Skills', section: 'II' },
+  MCQ_TEST: { number: 11, name: 'Multiple-Choice Quiz (MCQ Test)', section: 'II' },
+}
+
+const RUBRIC_LEVEL_LABELS: Record<string, string> = {
+  EXCELLENT: 'Excellent',
+  GOOD: 'Good',
+  SATISFACTORY: 'Satisfactory',
+  LIMITED: 'Limited',
+  UNSATISFACTORY: 'Unsatisfactory',
+}
+
 export default function EvaluationReport() {
   const { evaluationId } = useParams<{ evaluationId: string }>()
   const [searchParams] = useSearchParams()
@@ -189,7 +214,7 @@ export default function EvaluationReport() {
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
       <AppHeader
         title="Evaluation Report"
-        subtitle={`Rubric ${statusData?.rubric_version || 'v1.0'} · ${statusData?.status === 'PARTIAL' ? 'Partial' : 'Complete'}`}
+        subtitle={`Rubric ${statusData?.rubric_version || 'v2.0'} · ${statusData?.status === 'PARTIAL' ? 'Partial' : 'Complete'}`}
         backTo="/dashboard"
         rightSlot={
           <button
@@ -414,30 +439,70 @@ export default function EvaluationReport() {
           </button>
 
           {showRubricDetails && (
-            <div className="p-5 sm:p-6 border-t border-slate-200 bg-slate-50/50 divide-y divide-slate-200">
-              {report.criterion_results.map((c: CriterionResult, idx: number) => (
-                <div key={idx} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                  <div>
-                    <span className="font-semibold text-slate-800">{c.criterion_id}</span>
-                    <span className="ml-2 px-2 py-0.5 rounded text-[11px] bg-slate-200 text-slate-600">
-                      {c.scope}
-                    </span>
-                    <p className="text-slate-500 mt-0.5">{c.reason}</p>
-                  </div>
+            <div className="p-5 sm:p-6 border-t border-slate-200 bg-slate-50/50 space-y-6">
+              {(
+                [
+                  { key: 'I', title: 'I. Content and Presentation Design' },
+                  { key: 'II', title: 'II. Oral Presentation and Audience Engagement' },
+                ] as const
+              ).map((sec) => {
+                const items = report.criterion_results.filter(
+                  (c: CriterionResult) =>
+                    (RUBRIC_CRITERIA_META[c.criterion_id]?.section || 'I') === sec.key
+                )
+                if (items.length === 0) return null
+                return (
+                  <div key={sec.key}>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                      {sec.title}
+                    </h3>
+                    <div className="divide-y divide-slate-200 bg-white rounded-xl border border-slate-200 px-4">
+                      {items.map((c: CriterionResult, idx: number) => {
+                        const meta = RUBRIC_CRITERIA_META[c.criterion_id]
+                        const displayName = meta
+                          ? `${meta.number}. ${meta.name}`
+                          : c.criterion_id
+                        const levelLabel = c.level
+                          ? RUBRIC_LEVEL_LABELS[c.level] || c.level
+                          : null
+                        return (
+                          <div
+                            key={`${c.criterion_id}-${c.member_id || idx}`}
+                            className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                          >
+                            <div>
+                              <span className="font-semibold text-slate-800">
+                                {displayName}
+                              </span>
+                              <span className="ml-2 px-2 py-0.5 rounded text-[11px] bg-slate-200 text-slate-600">
+                                {c.scope}
+                              </span>
+                              {c.member_id && (
+                                <span className="ml-1.5 px-2 py-0.5 rounded text-[11px] bg-indigo-50 text-indigo-700">
+                                  {c.member_id}
+                                </span>
+                              )}
+                              <p className="text-slate-500 mt-0.5">{c.reason}</p>
+                            </div>
 
-                  <div className="sm:text-right shrink-0">
-                    {c.status === 'EVALUATED' ? (
-                      <span className="font-semibold text-slate-900">
-                        {c.score} / 5 {c.level ? `· ${c.level}` : ''}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-200 text-slate-600">
-                        NOT EVALUATED
-                      </span>
-                    )}
+                            <div className="sm:text-right shrink-0">
+                              {c.status === 'EVALUATED' ? (
+                                <span className="font-semibold text-slate-900">
+                                  {c.score} / 5 {levelLabel ? `· ${levelLabel}` : ''}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-200 text-slate-600">
+                                  NOT EVALUATED
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </section>

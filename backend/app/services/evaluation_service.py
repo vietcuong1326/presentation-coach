@@ -87,6 +87,28 @@ class EvaluationService:
                     elif ext == "pptx":
                         slide_pages = extract_text_from_pptx(file_bytes)
 
+            # 3b. Extract supplementary documents (REPORT / OTHER) if present (e.g. for MCQ_TEST / references)
+            supplementary_docs: List[Dict[str, Any]] = []
+            for f in files:
+                if f.get("file_role") in ("REPORT", "OTHER"):
+                    doc_bytes = await self.get_file_bytes(f["storage_path"])
+                    if not doc_bytes:
+                        continue
+                    fname = f.get("original_filename", "document")
+                    ext = fname.split(".")[-1].lower() if "." in fname else ""
+                    if ext == "pdf":
+                        for page in extract_text_from_pdf(doc_bytes):
+                            supplementary_docs.append({**page, "filename": fname})
+                    elif ext == "pptx":
+                        for page in extract_text_from_pptx(doc_bytes):
+                            supplementary_docs.append({**page, "filename": fname})
+                    elif ext in ("txt", "md"):
+                        supplementary_docs.append({
+                            "filename": fname,
+                            "page_number": 1,
+                            "text": doc_bytes.decode("utf-8", errors="replace"),
+                        })
+
             # 4. Transcribe audio if media file present
             transcript_data = {"full_text": "", "segments": []}
             if media_file:
@@ -118,11 +140,19 @@ class EvaluationService:
                     )
 
             # 5. Run AI Evaluator Pipeline
-            report = await self.evaluator.evaluate_presentation(
-                project_meta=project_meta,
-                slide_pages=slide_pages,
-                transcript=transcript_data,
-            )
+            if supplementary_docs:
+                report = await self.evaluator.evaluate_presentation(
+                    project_meta=project_meta,
+                    slide_pages=slide_pages,
+                    transcript=transcript_data,
+                    supplementary_docs=supplementary_docs,
+                )
+            else:
+                report = await self.evaluator.evaluate_presentation(
+                    project_meta=project_meta,
+                    slide_pages=slide_pages,
+                    transcript=transcript_data,
+                )
 
             # 6. Save Analysis Report
             eval_count = report.evaluation_summary.evidence_coverage.evaluated_criteria
