@@ -863,3 +863,145 @@ async def test_duplicate_evaluation_prevention_and_error_code_preservation(monke
     await service_db_fail.run_evaluation_pipeline(EVAL_ID, PROJECT_ID, USER_A_ID)
     assert db_fail_repo.evaluations_db[EVAL_ID]["status"] == "FAILED"
     assert db_fail_repo.evaluations_db[EVAL_ID]["error_code"] == "DATABASE_ERROR"
+
+
+def test_anti_hallucination_duration_missing_data_and_cross_checks(tmp_path):
+    from app.core.errors import AppException
+    from app.schemas.transcript import TranscriptSegment
+    from app.services.file_processing.media_extractor import (
+        probe_media_duration_seconds,
+        probe_media_duration_from_bytes,
+    )
+    from app.services.transcription.service import sanitize_transcript_segments
+
+    # 1 & 2. Authoritative duration: 3-min (180s) vs 6-min (360s) & missing metadata -> None
+    assert probe_media_duration_seconds(tmp_path / "missing.mp4") is None
+    assert probe_media_duration_from_bytes(b"") is None
+
+    raw_segments = [
+        TranscriptSegment(start=0.0, end=5.0, text="Welcome to our talk."),
+        TranscriptSegment(start=0.0, end=5.0, text="Welcome to our talk."),  # duplicate
+        TranscriptSegment(start=175.0, end=190.0, text="Thank you."),  # end clamped to 180
+        TranscriptSegment(start=350.0, end=360.0, text="Hallucinated 6-minute segment."),  # dropped
+    ]
+    cleaned = sanitize_transcript_segments(raw_segments, max_duration_seconds=180.0)
+    assert len(cleaned) == 2
+    assert cleaned[1].end == 180.0
+
+    pipeline = AIEvaluationPipeline()
+    prompt_with_dur = pipeline.build_user_prompt(
+        {"title": "3-Min Talk", "presentation_type": "INDIVIDUAL"},
+        [{"page_number": 1, "text": "Intro"}],
+        {"full_text": "Welcome to our talk.", "segments": []},
+        media_metadata={"actual_duration_seconds": 180.0},
+    )
+    assert "Actual Media Duration: 180.00s" in prompt_with_dur
+    assert "Total Extracted Slides: 1" in prompt_with_dur
+
+    prompt_no_dur = pipeline.build_user_prompt(
+        {"title": "Unknown Dur", "presentation_type": "INDIVIDUAL"},
+        [],
+        {"full_text": "", "segments": []},
+    )
+    assert "Unknown / Unavailable" in prompt_no_dur
+
+    # 3, 4, 5, 9, 10. Missing-data gating & null score handling
+    raw_report = make_valid_report_dict()
+    raw_report["criterion_results"] = [
+        {
+            "criterion_id": "LAYOUT_VISUAL_DESIGN",
+            "scope": "GROUP",
+            "member_id": None,
+            "status": "EVALUATED",
+            "score": 5,
+            "level": "EXCELLENT",
+            "reason": "Great colors on Slide 12.",
+            "evidence_ids": [],
+            "confidence": 0.9,
+        },
+        {
+            "criterion_id": "SPEECH_PACE",
+            "scope": "INDIVIDUAL",
+            "member_id": "fake-member",
+            "status": "EVALUATED",
+            "score": 4,
+            "level": "GOOD",
+            "reason": "Too fast at 360s.",
+            "evidence_ids": [],
+            "confidence": 0.8,
+        },
+        {
+            "criterion_id": "AUDIENCE_ENGAGEMENT",
+            "scope": "INDIVIDUAL",
+            "member_id": "fake-member",
+            "status": "EVALUATED",
+            "score": 4,
+            "level": "GOOD",
+            "reason": "Good eye contact.",
+            "evidence_ids": [],
+            "confidence": 0.8,
+        },
+        {
+            "criterion_id": "CONTENT",
+            "scope": "GROUP",
+            "member_id": None,
+            "status": "EVALUATED",
+            "score": None,  # null score on EVALUATED -> downgraded
+            "level": None,
+            "reason": "Some content.",
+            "evidence_ids": [],
+            "confidence": 0.5,
+        },
+    ]
+
+    ctx_no_media_no_slides = pipeline._build_validation_context(
+        project_meta={"title": "Empty", "presentation_type": "INDIVIDUAL", "members": []},
+        slide_pages=[],
+        transcript={"full_text": "", "segments": []},
+        supplementary_docs=[],
+        video_keyframes=[],
+        slide_images=[],
+        media_metadata={"actual_duration_seconds": 180.0},
+    )
+    validated_empty = pipeline._parse_and_validate_report(
+        raw_report, fill_missing_criteria=True, validation_context=ctx_no_media_no_slides
+    )
+    by_id = {c.criterion_id: c for c in validated_empty.criterion_results}
+    assert by_id["LAYOUT_VISUAL_DESIGN"].status == "NOT_EVALUATED"
+    assert by_id["LAYOUT_VISUAL_DESIGN"].score is None
+    assert by_id["SPEECH_PACE"].status == "NOT_EVALUATED"
+    assert by_id["SPEECH_PACE"].member_id is None
+    assert by_id["AUDIENCE_ENGAGEMENT"].status == "NOT_EVALUATED"
+    assert by_id["CONTENT"].status == "NOT_EVALUATED"
+    assert validated_empty.evaluation_summary.evidence_coverage.evaluated_criteria == 0
+    assert validated_empty.evaluation_summary.evidence_coverage.not_evaluated_criteria == 11
+
+    # 6, 7, 11, 12. Cross-checks for fabricated quotes, out-of-range timestamps, slide refs, and speaker IDs
+    raw_cross = make_valid_report_dict()
+    raw_cross["improvements"][0]["member_id"] = "unknown-speaker-99"
+    raw_cross["improvements"][0]["observation"] = (
+        'At 360s on Slide 12 the speaker said "this exact fabricated sentence never appeared anywhere".'
+    )
+    ctx_real = pipeline._build_validation_context(
+        project_meta={
+            "title": "Group Talk",
+            "presentation_type": "GROUP",
+            "members": [{"id": "m1", "name": "Alice"}],
+        },
+        slide_pages=[{"page_number": 1, "text": "Actual slide one text."}],
+        transcript={"full_text": "Actual spoken transcript.", "segments": []},
+        media_metadata={"actual_duration_seconds": 180.0},
+    )
+    validated_cross = pipeline._parse_and_validate_report(raw_cross, validation_context=ctx_real)
+    obs = validated_cross.improvements[0].observation
+    assert validated_cross.improvements[0].member_id is None
+    assert "exceeds actual media duration" in obs
+    assert "exceeds extracted slide count" in obs
+    assert "could not be verified verbatim" in obs
+
+    # 8. Invalid out-of-range score rejected
+    bad_score_report = make_valid_report_dict()
+    bad_score_report["criterion_results"][0]["score"] = 6
+    with pytest.raises(AppException) as val_exc:
+        pipeline._parse_and_validate_report(bad_score_report)
+    assert val_exc.value.code == "AI_OUTPUT_VALIDATION_ERROR"

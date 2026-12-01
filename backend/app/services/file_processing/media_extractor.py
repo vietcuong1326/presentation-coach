@@ -78,8 +78,14 @@ def extract_audio_bytes_from_video(video_bytes: bytes) -> bytes:
             out_path.unlink()
 
 
-def _probe_video_duration_seconds(video_path: Path) -> Optional[float]:
-    """Best-effort video duration detection using ffprobe or ffmpeg stderr."""
+def probe_media_duration_seconds(media_path: Path) -> Optional[float]:
+    """
+    Authoritative media duration detection (in seconds) using ffprobe or ffmpeg stderr.
+    Returns None when duration cannot be reliably determined (never invents a duration).
+    """
+    if not media_path.exists() or media_path.stat().st_size == 0:
+        return None
+
     ffprobe_bin = shutil.which("ffprobe")
     if ffprobe_bin:
         try:
@@ -89,7 +95,7 @@ def _probe_video_duration_seconds(video_path: Path) -> Optional[float]:
                     "-v", "error",
                     "-show_entries", "format=duration",
                     "-of", "default=noprint_wrappers=1:nokey=1",
-                    str(video_path),
+                    str(media_path),
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -98,25 +104,46 @@ def _probe_video_duration_seconds(video_path: Path) -> Optional[float]:
             if res.returncode == 0:
                 val = res.stdout.decode("utf-8", errors="ignore").strip()
                 if val and val != "N/A":
-                    return max(0.0, float(val))
+                    return round(max(0.0, float(val)), 2)
         except Exception:
             pass
 
-    try:
-        res = subprocess.run(
-            ["ffmpeg", "-i", str(video_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-        )
-        stderr_text = res.stderr.decode("utf-8", errors="ignore")
-        match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr_text)
-        if match:
-            h, m, s = int(match.group(1)), int(match.group(2)), float(match.group(3))
-            return h * 3600 + m * 60 + s
-    except Exception:
-        pass
+    if is_ffmpeg_available():
+        try:
+            res = subprocess.run(
+                ["ffmpeg", "-i", str(media_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            stderr_text = res.stderr.decode("utf-8", errors="ignore")
+            match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr_text)
+            if match:
+                h, m, s = int(match.group(1)), int(match.group(2)), float(match.group(3))
+                return round(h * 3600 + m * 60 + s, 2)
+        except Exception:
+            pass
     return None
+
+
+def probe_media_duration_from_bytes(media_bytes: bytes, filename: str = "media.mp3") -> Optional[float]:
+    """Probes authoritative media duration from in-memory audio/video bytes."""
+    if not media_bytes or (not shutil.which("ffprobe") and not is_ffmpeg_available()):
+        return None
+    suffix = Path(filename).suffix.lower() or ".mp3"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_f:
+        tmp_f.write(media_bytes)
+        tmp_path = Path(tmp_f.name)
+    try:
+        return probe_media_duration_seconds(tmp_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+def _probe_video_duration_seconds(video_path: Path) -> Optional[float]:
+    """Backward-compatible alias for probing video duration."""
+    return probe_media_duration_seconds(video_path)
 
 
 def extract_keyframes_from_video(

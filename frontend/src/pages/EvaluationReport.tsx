@@ -210,9 +210,16 @@ export default function EvaluationReport() {
     return true
   })
 
-  const evaluatedList: CriterionResult[] = report.criterion_results.filter((c: CriterionResult) => c.status === 'EVALUATED')
-  const earnedPoints = evaluatedList.reduce((acc: number, c: CriterionResult) => acc + (c.score || 0), 0)
+  const evaluatedList: CriterionResult[] = report.criterion_results.filter(
+    (c: CriterionResult) => c.status === 'EVALUATED' && typeof c.score === 'number'
+  )
+  const earnedPoints = evaluatedList.reduce((acc: number, c: CriterionResult) => acc + (c.score ?? 0), 0)
   const maxAvailablePoints = evaluatedList.length * 5
+  const totalCriteriaCount =
+    report.evaluation_summary.evidence_coverage.evaluated_criteria +
+      report.evaluation_summary.evidence_coverage.not_evaluated_criteria ||
+    report.criterion_results.length ||
+    11
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
@@ -244,7 +251,7 @@ export default function EvaluationReport() {
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 rounded-lg text-xs font-medium text-slate-700 shrink-0">
               <Target className="w-3.5 h-3.5 text-slate-500" />
               <span>
-                {report.evaluation_summary.evidence_coverage.evaluated_criteria} / 20 evaluated
+                {report.evaluation_summary.evidence_coverage.evaluated_criteria} / {totalCriteriaCount} evaluated
               </span>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 from typing import Dict, Any, List, Optional
 import httpx
@@ -10,6 +11,8 @@ from app.core.config import settings
 from app.core.errors import AppException
 from app.schemas.feedback import AnalysisReportPayload, CriterionResult
 from app.services.ai_evaluator.rubric_data import RUBRIC_CRITERIA, RUBRIC_LEVELS
+
+logger = logging.getLogger(__name__)
 
 
 def parse_llm_json(raw_text: Optional[str]) -> Dict[str, Any]:
@@ -106,7 +109,10 @@ CORE PRODUCT PRINCIPLES:
    - AUDIENCE_ENGAGEMENT & VIDEO KEYFRAMES: When sampled video keyframes with timestamps are provided, inspect them for observable non-verbal delivery cues: eye contact (camera/audience vs reading slides/notes), hand gestures, and posture. Cite exact frame timestamp(s) and describe only what is directly visible; never infer personality, intelligence, or internal emotion, and never perform face recognition. If no keyframes are provided (audio-only) OR if keyframes show only slides/screen recording with no presenter visible, do NOT fabricate visual observations; evaluate AUDIENCE_ENGAGEMENT from verbal interaction cues only and state the visual limitation in reason.
    - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID), using the member attribution labels on video keyframes when unambiguous. Otherwise evaluate them once with member_id=null.
 5. NON-REDUNDANT: Do not repeat the same feedback item under multiple criteria. Merge duplicate observations into one clear improvement item.
-6. NO HALLUCINATION: Never invent timestamps, transcript quotes, slide content, or student names.
+6. NO HALLUCINATION & STRICT GROUNDING:
+   - Never invent or estimate media duration; use ONLY the authoritative `Actual Media Duration` provided by the backend (or state unknown if None).
+   - Never invent timestamps beyond `Actual Media Duration`, never invent slide numbers beyond `Total Extracted Slides`, and never invent transcript quotes, gestures, facial expressions, posture, or student names.
+   - If a required data source is missing (no slides, no transcript, no audio, or no video frames), mark the dependent criterion `NOT_EVALUATED` with `score: null` and state the missing data explicitly.
 7. CONSTRUCTIVE & ACTIONABLE: Every improvement must include observation, impact on audience, practical recommendation, and a concrete example rewrite.
 
 You must output a single valid JSON object adhering strictly to the schema provided."""
@@ -172,6 +178,7 @@ class AIEvaluationPipeline:
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
         slide_images: Optional[List[Dict[str, Any]]] = None,
+        media_metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         members_text = ""
         if project_meta.get("members"):
@@ -232,6 +239,17 @@ class AIEvaluationPipeline:
                 rubric_lines.append(f"   - {score_val} ({lvl}): {desc}")
         rubric_block = "\n".join(rubric_lines)
 
+        actual_dur = (media_metadata or {}).get("actual_duration_seconds")
+        actual_dur_line = (
+            f"{actual_dur:.2f}s (authoritative FFprobe measurement — do NOT estimate or exceed this)"
+            if actual_dur is not None
+            else "Unknown / Unavailable (do NOT invent or estimate media duration)"
+        )
+        total_slides = max(
+            len(slide_pages or []),
+            max((int(img.get("page_number", 0)) for img in (slide_images or [])), default=0),
+        )
+
         prompt = f"""EVALUATE THIS PRESENTATION:
 
 Project Information:
@@ -240,7 +258,9 @@ Project Information:
 - Objectives: {project_meta.get('objectives', 'N/A')}
 - Target Audience: {project_meta.get('target_audience', 'N/A')}
 - Presentation Type: {project_meta.get('presentation_type', 'INDIVIDUAL')}
-- Expected Duration: {project_meta.get('expected_duration_seconds', 'Flexible')}s
+- Expected Duration (Target): {project_meta.get('expected_duration_seconds', 'Flexible')}s
+- Actual Media Duration: {actual_dur_line}
+- Total Extracted Slides: {total_slides}
 {members_text}
 
 {slides_text}
@@ -343,11 +363,50 @@ JSON Output Structure:
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
         slide_images: Optional[List[Dict[str, Any]]] = None,
+        media_metadata: Optional[Dict[str, Any]] = None,
     ) -> AnalysisReportPayload:
         is_gemini = (settings.AI_PROVIDER or "").lower().strip() == "gemini" or (bool(settings.GEMINI_API_KEY) and not self.api_key)
         if is_gemini:
-            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images)
-        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images)
+            return await self.evaluate_with_gemini(
+                project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
+            )
+        return await self.evaluate_with_openai(
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
+        )
+
+    def _build_validation_context(
+        self,
+        project_meta: Dict[str, Any],
+        slide_pages: List[Dict[str, Any]],
+        transcript: Dict[str, Any],
+        supplementary_docs: Optional[List[Dict[str, Any]]] = None,
+        video_keyframes: Optional[List[Dict[str, Any]]] = None,
+        slide_images: Optional[List[Dict[str, Any]]] = None,
+        media_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        slides_text = "\n".join((s.get("text") or "") for s in (slide_pages or []))
+        docs_text = "\n".join((d.get("text") or "") for d in (supplementary_docs or []))
+        transcript_text = (transcript or {}).get("full_text") or ""
+        total_slides = max(
+            len(slide_pages or []),
+            max((int(img.get("page_number", 0)) for img in (slide_images or [])), default=0),
+        )
+        valid_member_ids = {
+            str(m.get("id") or m.get("name"))
+            for m in (project_meta.get("members") or [])
+            if m.get("id") or m.get("name")
+        }
+        return {
+            "has_slides": bool(slide_pages or slide_images),
+            "has_transcript": bool(transcript_text.strip()),
+            "has_keyframes": bool(video_keyframes),
+            "has_docs": bool(supplementary_docs),
+            "total_slides": total_slides,
+            "actual_duration_seconds": (media_metadata or {}).get("actual_duration_seconds"),
+            "presentation_type": project_meta.get("presentation_type", "INDIVIDUAL"),
+            "valid_member_ids": valid_member_ids,
+            "source_corpus": f"{transcript_text}\n{slides_text}\n{docs_text}",
+        }
 
     async def evaluate_with_openai(
         self,
@@ -357,6 +416,7 @@ JSON Output Structure:
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
         slide_images: Optional[List[Dict[str, Any]]] = None,
+        media_metadata: Optional[Dict[str, Any]] = None,
     ) -> AnalysisReportPayload:
         if not self.api_key:
             raise AppException(
@@ -366,7 +426,19 @@ JSON Output Structure:
             )
 
         user_prompt = self.build_user_prompt(
-            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
+        )
+        validation_context = self._build_validation_context(
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
+        )
+        logger.info(
+            "AI evaluation request (provider=openai, model=%s, slides=%d, slide_images=%d, keyframes=%d, transcript_chars=%d, actual_duration=%s)",
+            self.model,
+            len(slide_pages or []),
+            len(slide_images or []),
+            len(video_keyframes or []),
+            len((transcript or {}).get("full_text") or ""),
+            validation_context["actual_duration_seconds"],
         )
         annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
         labeled_images = self._collect_labeled_images(slide_images, annotated_frames)
@@ -407,7 +479,9 @@ JSON Output Structure:
                         choices = data.get("choices") or []
                         content = ((choices[0].get("message") or {}).get("content") if choices else None)
                         parsed_json = parse_llm_json(content)
-                        return self._parse_and_validate_report(parsed_json, fill_missing_criteria=True)
+                        return self._parse_and_validate_report(
+                            parsed_json, fill_missing_criteria=True, validation_context=validation_context
+                        )
 
                     err_text = resp.text
                     try:
@@ -451,6 +525,7 @@ JSON Output Structure:
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
         slide_images: Optional[List[Dict[str, Any]]] = None,
+        media_metadata: Optional[Dict[str, Any]] = None,
     ) -> AnalysisReportPayload:
         if not settings.GEMINI_API_KEY:
             raise AppException(
@@ -460,7 +535,10 @@ JSON Output Structure:
             )
 
         user_prompt = self.build_user_prompt(
-            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
+        )
+        validation_context = self._build_validation_context(
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images, media_metadata
         )
         annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
         labeled_images = self._collect_labeled_images(slide_images, annotated_frames)
@@ -507,7 +585,9 @@ JSON Output Structure:
                             data = resp.json()
                             content = extract_gemini_text(data, error_code="AI_EVALUATION_ERROR")
                             parsed_json = parse_llm_json(content)
-                            return self._parse_and_validate_report(parsed_json, fill_missing_criteria=True)
+                            return self._parse_and_validate_report(
+                                parsed_json, fill_missing_criteria=True, validation_context=validation_context
+                            )
 
                         err_text = resp.text
                         try:
@@ -548,10 +628,146 @@ JSON Output Structure:
             status_code=500,
         )
 
+    def _apply_grounding_and_missing_data_checks(
+        self,
+        parsed_json: Dict[str, Any],
+        validation_context: Dict[str, Any],
+    ) -> None:
+        """
+        Deterministically enforces missing-data rules, member ID validity,
+        and logs/flags out-of-range timestamps, slide numbers, or unverified quotes.
+        """
+        has_slides = validation_context.get("has_slides", False)
+        has_transcript = validation_context.get("has_transcript", False)
+        has_keyframes = validation_context.get("has_keyframes", False)
+        has_docs = validation_context.get("has_docs", False)
+        total_slides = validation_context.get("total_slides", 0)
+        actual_dur = validation_context.get("actual_duration_seconds")
+        presentation_type = validation_context.get("presentation_type", "INDIVIDUAL")
+        valid_member_ids = validation_context.get("valid_member_ids") or set()
+        normalized_corpus = re.sub(r"\s+", " ", (validation_context.get("source_corpus") or "").lower())
+
+        def _missing_reason(crit_id: str) -> Optional[str]:
+            if crit_id == "LAYOUT_VISUAL_DESIGN" and not has_slides:
+                return "No slides were uploaded or extracted; visual design cannot be evaluated."
+            if crit_id in ("SPEECH_PACE", "LANGUAGE_SKILLS") and not has_transcript:
+                return "No audio transcript is available; oral delivery cannot be evaluated."
+            if crit_id == "AUDIENCE_ENGAGEMENT" and not has_transcript and not has_keyframes:
+                return "Neither audio transcript nor video keyframes are available; audience engagement cannot be evaluated."
+            if crit_id == "MCQ_TEST" and not has_slides and not has_docs:
+                return "No slides or supplementary documents were provided to inspect for MCQ questions."
+            if crit_id in (
+                "CONTENT",
+                "LOGICAL_ORGANIZATION",
+                "CREATIVITY_ORIGINALITY",
+                "SIGNIFICANCE_RELEVANCE",
+                "SCALE_FEASIBILITY",
+                "REFERENCES_SOURCES",
+            ) and not has_slides and not has_transcript and not has_docs:
+                return "No slides, transcript, or supporting documents are available to evaluate this criterion."
+            return None
+
+        # 1. Enforce missing-data gating & member ID validity on criterion_results
+        for crit in parsed_json.get("criterion_results", []):
+            if not isinstance(crit, dict):
+                continue
+            crit_id = crit.get("criterion_id", "")
+            missing_msg = _missing_reason(crit_id)
+            if missing_msg and crit.get("status") == "EVALUATED":
+                logger.warning("Downgrading unsupported criterion %s to NOT_EVALUATED: %s", crit_id, missing_msg)
+                crit["status"] = "NOT_EVALUATED"
+                crit["score"] = None
+                crit["level"] = None
+                crit["confidence"] = None
+                crit["reason"] = missing_msg
+            elif crit.get("status") == "EVALUATED" and crit.get("score") is None:
+                logger.warning("Downgrading criterion %s with null score to NOT_EVALUATED", crit_id)
+                crit["status"] = "NOT_EVALUATED"
+                crit["level"] = None
+                crit["confidence"] = None
+
+            m_id = crit.get("member_id")
+            if m_id is not None:
+                if presentation_type != "GROUP" or str(m_id) not in valid_member_ids:
+                    logger.warning("Clearing invalid member_id=%s on criterion %s", m_id, crit_id)
+                    crit["member_id"] = None
+                    if crit.get("scope") == "INDIVIDUAL" and presentation_type != "GROUP":
+                        crit["scope"] = "GROUP"
+
+        # 2. Validate member_id and cross-check timestamps, slide refs, and quotes on improvements & criteria
+        for imp in parsed_json.get("improvements", []):
+            if not isinstance(imp, dict):
+                continue
+            m_id = imp.get("member_id")
+            if m_id is not None and (presentation_type != "GROUP" or str(m_id) not in valid_member_ids):
+                logger.warning("Clearing invalid member_id=%s on improvement %s", m_id, imp.get("id"))
+                imp["member_id"] = None
+                if imp.get("scope") == "INDIVIDUAL" and presentation_type != "GROUP":
+                    imp["scope"] = "GROUP"
+
+        def _check_text_claims(text: str, item_label: str) -> str:
+            if not text:
+                return text
+            flags: List[str] = []
+
+            if actual_dur is not None and actual_dur > 0:
+                for sec_match in re.findall(r"\b(\d+(?:\.\d+)?)s\b", text):
+                    if float(sec_match) > actual_dur + 2.0:
+                        logger.warning(
+                            "TIMESTAMP_OUT_OF_RANGE in %s: %ss > actual_duration %.2fs",
+                            item_label,
+                            sec_match,
+                            actual_dur,
+                        )
+                        flags.append(f"timestamp {sec_match}s exceeds actual media duration ({actual_dur:.1f}s)")
+                for mm_ss in re.findall(r"\b(\d{1,2}):(\d{2})\b", text):
+                    total_sec = int(mm_ss[0]) * 60 + int(mm_ss[1])
+                    if total_sec > actual_dur + 2.0:
+                        logger.warning(
+                            "TIMESTAMP_OUT_OF_RANGE in %s: %s:%s (%ds) > actual_duration %.2fs",
+                            item_label,
+                            mm_ss[0],
+                            mm_ss[1],
+                            total_sec,
+                            actual_dur,
+                        )
+                        flags.append(f"timestamp {mm_ss[0]}:{mm_ss[1]} exceeds actual media duration ({actual_dur:.1f}s)")
+
+            for slide_ref in re.findall(r"\bSlide\s+(\d+)\b", text, re.IGNORECASE):
+                slide_num = int(slide_ref)
+                if slide_num > total_slides:
+                    logger.warning(
+                        "SLIDE_REF_OUT_OF_RANGE in %s: Slide %d > total_slides %d",
+                        item_label,
+                        slide_num,
+                        total_slides,
+                    )
+                    flags.append(f"Slide {slide_num} exceeds extracted slide count ({total_slides})")
+
+            for quote in re.findall(r'"([^"]{20,})"', text):
+                norm_q = re.sub(r"\s+", " ", quote.strip().lower())
+                if norm_q and norm_q not in normalized_corpus:
+                    logger.warning("UNVERIFIED_QUOTE in %s: %r", item_label, quote[:80])
+                    flags.append("quoted excerpt could not be verified verbatim in source text")
+
+            if flags:
+                unique_flags = "; ".join(dict.fromkeys(flags))
+                return f"{text} [Verification note: {unique_flags}]"
+            return text
+
+        for imp in parsed_json.get("improvements", []):
+            if isinstance(imp, dict) and imp.get("observation"):
+                imp["observation"] = _check_text_claims(imp["observation"], f"improvement:{imp.get('id')}")
+
+        for crit in parsed_json.get("criterion_results", []):
+            if isinstance(crit, dict) and crit.get("reason") and crit.get("status") == "EVALUATED":
+                crit["reason"] = _check_text_claims(crit["reason"], f"criterion:{crit.get('criterion_id')}")
+
     def _parse_and_validate_report(
         self,
         parsed_json: Dict[str, Any],
         fill_missing_criteria: bool = False,
+        validation_context: Optional[Dict[str, Any]] = None,
     ) -> AnalysisReportPayload:
         if not isinstance(parsed_json, dict):
             raise AppException(
@@ -585,6 +801,9 @@ JSON Output Structure:
                     crit["score"] = int(raw_score.strip())
                 if isinstance(crit.get("score"), int) and crit["score"] in RUBRIC_LEVELS:
                     crit["level"] = RUBRIC_LEVELS[crit["score"]]
+
+        if validation_context is not None:
+            self._apply_grounding_and_missing_data_checks(parsed_json, validation_context)
 
         if fill_missing_criteria:
             for c in RUBRIC_CRITERIA:

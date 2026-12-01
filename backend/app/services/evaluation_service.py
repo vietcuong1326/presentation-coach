@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import tempfile
 from pathlib import Path
@@ -22,6 +23,8 @@ from app.services.file_processing.pptx_extractor import (
 from app.services.file_processing.media_extractor import (
     extract_audio_from_video,
     extract_keyframes_from_video,
+    probe_media_duration_seconds,
+    probe_media_duration_from_bytes,
 )
 from app.services.transcription.service import transcription_service, TranscriptionService
 from app.services.ai_evaluator.pipeline import ai_evaluation_pipeline, AIEvaluationPipeline
@@ -155,10 +158,13 @@ class EvaluationService:
             # 4. Transcribe audio and extract video keyframes if media file present
             transcript_data = {"full_text": "", "segments": []}
             video_keyframes: List[Dict[str, Any]] = []
+            actual_duration_seconds: Optional[float] = None
+            media_type: str = "NONE"
             if media_file:
                 original_name = media_file["original_filename"]
                 ext = original_name.split(".")[-1].lower()
                 is_video = media_file.get("file_role") == "VIDEO" or ext == "mp4"
+                media_type = "VIDEO" if is_video else "AUDIO"
 
                 audio_payload = b""
                 audio_filename = original_name
@@ -172,7 +178,10 @@ class EvaluationService:
                         downloaded = await self.download_file_to_path(media_file["storage_path"], video_path)
                         if not downloaded:
                             raise Exception("Failed to download uploaded video from storage.")
-                        logger.info(f"[{evaluation_id}] Extracting audio & keyframes via FFmpeg...")
+                        actual_duration_seconds = await asyncio.to_thread(probe_media_duration_seconds, video_path)
+                        logger.info(
+                            f"[{evaluation_id}] Extracting audio & keyframes via FFmpeg (actual_duration_seconds={actual_duration_seconds})..."
+                        )
                         await asyncio.to_thread(extract_audio_from_video, video_path, audio_path)
                         audio_payload = audio_path.read_bytes()
                         audio_filename = "extracted_audio.mp3"
@@ -180,14 +189,31 @@ class EvaluationService:
                 else:
                     logger.info(f"[{evaluation_id}] Downloading audio from storage...")
                     audio_payload = await self.get_file_bytes(media_file["storage_path"])
+                    if audio_payload:
+                        actual_duration_seconds = await asyncio.to_thread(
+                            probe_media_duration_from_bytes, audio_payload, original_name
+                        )
 
                 if audio_payload:
-                    logger.info(f"[{evaluation_id}] Transcribing audio ({len(audio_payload)} bytes)...")
-                    transcript_res = await self.transcriber.transcribe_audio(
-                        audio_bytes=audio_payload,
-                        filename=audio_filename,
+                    logger.info(
+                        f"[{evaluation_id}] Transcribing audio ({len(audio_payload)} bytes, actual_duration_seconds={actual_duration_seconds})..."
                     )
+                    transcribe_kwargs: Dict[str, Any] = {
+                        "audio_bytes": audio_payload,
+                        "filename": audio_filename,
+                    }
+                    transcribe_params = inspect.signature(self.transcriber.transcribe_audio).parameters
+                    if actual_duration_seconds is not None and (
+                        "max_duration_seconds" in transcribe_params
+                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in transcribe_params.values())
+                    ):
+                        transcribe_kwargs["max_duration_seconds"] = actual_duration_seconds
+                    transcript_res = await self.transcriber.transcribe_audio(**transcribe_kwargs)
                     transcript_data = transcript_res
+                    logger.info(
+                        f"[{evaluation_id}] Transcript extracted: chars={len(transcript_res.get('full_text', ''))}, "
+                        f"segments={len(transcript_res.get('segments', []))}"
+                    )
                     # Save transcript
                     await self.eval_repo.save_transcript(
                         evaluation_id=evaluation_id,
@@ -196,6 +222,15 @@ class EvaluationService:
                         segments=transcript_res.get("segments", []),
                         provider=transcript_res.get("provider", "whisper"),
                     )
+
+            media_metadata: Dict[str, Any] = {
+                "media_type": media_type,
+                "actual_duration_seconds": actual_duration_seconds,
+                "total_slide_pages": len(slide_pages),
+                "total_slide_images": len(slide_images),
+                "keyframe_timestamps": [kf.get("timestamp_seconds") for kf in video_keyframes],
+            }
+            logger.info(f"[{evaluation_id}] Evaluation input metadata: {media_metadata}")
 
             # 5. Run AI Evaluator Pipeline
             eval_kwargs: Dict[str, Any] = {
@@ -209,6 +244,11 @@ class EvaluationService:
                 eval_kwargs["video_keyframes"] = video_keyframes
             if slide_images:
                 eval_kwargs["slide_images"] = slide_images
+            eval_params = inspect.signature(self.evaluator.evaluate_presentation).parameters
+            if "media_metadata" in eval_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in eval_params.values()
+            ):
+                eval_kwargs["media_metadata"] = media_metadata
             report = await self.evaluator.evaluate_presentation(**eval_kwargs)
 
             # 6. Save Analysis Report
