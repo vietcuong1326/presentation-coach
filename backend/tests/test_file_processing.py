@@ -304,3 +304,87 @@ def test_extract_keyframes_from_video_path_missing_or_empty(tmp_path):
     empty = tmp_path / "empty.mp4"
     empty.write_bytes(b"")
     assert media_extractor.extract_keyframes_from_video(empty) == []
+
+
+def test_pdf_image_extraction_and_sampling():
+    import base64
+    from app.core.errors import AppException
+    from app.services.file_processing.pdf_extractor import extract_images_from_pdf
+
+    pdf_bytes = create_sample_pdf_bytes()
+    images = extract_images_from_pdf(pdf_bytes)
+    assert len(images) == 2
+    assert images[0]["page_number"] == 1
+    assert images[0]["mime_type"] == "image/jpeg"
+    assert images[0]["source"] == "rendered_page"
+    decoded = base64.b64decode(images[0]["image_base64"])
+    assert decoded.startswith(b"\xff\xd8\xff")
+
+    # Multi-page sampling
+    doc = fitz.open()
+    for i in range(10):
+        page = doc.new_page()
+        page.insert_text((50, 72), f"Slide {i + 1}")
+    many_pages_pdf = doc.tobytes()
+    doc.close()
+
+    sampled = extract_images_from_pdf(many_pages_pdf, max_pages=4)
+    assert len(sampled) == 4
+    assert sampled[0]["page_number"] == 1
+    assert sampled[-1]["page_number"] == 10
+
+    # Invalid PDF raises AppException
+    with pytest.raises(AppException) as exc_info:
+        extract_images_from_pdf(b"not-a-valid-pdf")
+    assert exc_info.value.code == "PDF_IMAGE_EXTRACTION_ERROR"
+
+
+def test_pptx_image_extraction_embedded_fallback(monkeypatch):
+    import base64
+    from app.services.file_processing import pptx_extractor
+
+    monkeypatch.setattr(pptx_extractor, "_find_libreoffice_binary", lambda: None)
+
+    # Create a tiny valid PNG using PyMuPDF
+    doc = fitz.open()
+    page = doc.new_page(width=100, height=100)
+    page.draw_rect(fitz.Rect(10, 10, 90, 90), color=(0, 0, 1), fill=(0, 0.5, 1))
+    png_bytes = page.get_pixmap().tobytes("png")
+    doc.close()
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(png_bytes), Inches(1), Inches(1), width=Inches(2))
+    out = io.BytesIO()
+    prs.save(out)
+
+    images = pptx_extractor.extract_images_from_pptx(out.getvalue())
+    assert len(images) == 1
+    assert images[0]["page_number"] == 1
+    assert images[0]["mime_type"] == "image/jpeg"
+    assert images[0]["source"] == "embedded_image"
+    assert base64.b64decode(images[0]["image_base64"]).startswith(b"\xff\xd8\xff")
+
+
+def test_pptx_image_extraction_libreoffice_primary(monkeypatch):
+    from app.services.file_processing import pptx_extractor
+
+    monkeypatch.setattr(pptx_extractor, "_find_libreoffice_binary", lambda: "soffice")
+    pdf_bytes = create_sample_pdf_bytes()
+
+    class FakeProc:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(cmd, **_kwargs):
+        out_dir = Path(cmd[cmd.index("--outdir") + 1])
+        in_path = Path(cmd[-1])
+        (out_dir / f"{in_path.stem}.pdf").write_bytes(pdf_bytes)
+        return FakeProc()
+
+    monkeypatch.setattr(pptx_extractor.subprocess, "run", fake_run)
+    images = pptx_extractor.extract_images_from_pptx(create_sample_pptx_bytes())
+    assert len(images) == 2
+    assert images[0]["source"] == "rendered_page"
+    assert images[1]["page_number"] == 2

@@ -625,3 +625,112 @@ async def test_evaluation_service_streams_video_to_disk(monkeypatch):
 
     assert mock_repo.evaluations_db[EVAL_ID]["status"] in ("COMPLETED", "PARTIAL")
     assert len(captured["video_keyframes"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_pipeline_attaches_slide_images_for_openai_and_gemini(monkeypatch):
+    import json
+    import httpx
+
+    pipeline = AIEvaluationPipeline()
+    project_meta = {"title": "Vision Slide Test", "presentation_type": "INDIVIDUAL"}
+    slide_pages = [{"page_number": 1, "text": "Title slide"}]
+    slide_images = [
+        {"page_number": 1, "mime_type": "image/jpeg", "image_base64": "c2xpZGUx", "source": "rendered_page"},
+        {"page_number": 2, "mime_type": "image/jpeg", "image_base64": "c2xpZGUy", "source": "embedded_image"},
+    ]
+    transcript = {"full_text": "Hello everyone.", "segments": []}
+
+    prompt = pipeline.build_user_prompt(
+        project_meta, slide_pages, transcript, slide_images=slide_images
+    )
+    assert "[Slide 1 Image]" in prompt
+    assert "[Slide 2 Embedded Graphic]" in prompt
+
+    captured_payloads = []
+
+    class FakeResp:
+        def __init__(self, data):
+            self.status_code = 200
+            self._data = data
+            self.text = json.dumps(data)
+
+        def json(self):
+            return self._data
+
+    async def fake_post(self, url, **kwargs):
+        captured_payloads.append((url, kwargs["json"]))
+        report_json = json.dumps(make_valid_report_dict())
+        if "generativelanguage.googleapis.com" in url:
+            return FakeResp({"candidates": [{"content": {"parts": [{"text": report_json}]}}]})
+        return FakeResp({"choices": [{"message": {"content": report_json}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(pipeline, "api_key", "test-openai-key")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    await pipeline.evaluate_with_openai(project_meta, slide_pages, transcript, slide_images=slide_images)
+    openai_url, openai_body = captured_payloads[-1]
+    assert "openai.com" in openai_url
+    user_parts = openai_body["messages"][1]["content"]
+    assert isinstance(user_parts, list)
+    assert any(p.get("text") == "[Slide 1 Image]" for p in user_parts)
+    assert any(p.get("type") == "image_url" for p in user_parts)
+
+    await pipeline.evaluate_with_gemini(project_meta, slide_pages, transcript, slide_images=slide_images)
+    gemini_url, gemini_body = captured_payloads[-1]
+    assert "generativelanguage.googleapis.com" in gemini_url
+    gemini_parts = gemini_body["contents"][0]["parts"]
+    assert any(p.get("text") == "[Slide 2 Embedded Graphic]" for p in gemini_parts)
+    assert any("inline_data" in p for p in gemini_parts)
+
+
+@pytest.mark.asyncio
+async def test_evaluation_service_passes_slide_images_from_pdf(monkeypatch):
+    import fitz
+
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((50, 72), "Slide 1 Visuals")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    mock_repo = MockEvaluationRepository()
+
+    class SlideMockFileRepository(FileRepository):
+        async def list_files_by_evaluation(self, evaluation_id: str, user_id: str):
+            return [
+                {
+                    "id": str(uuid4()),
+                    "evaluation_id": EVAL_ID,
+                    "user_id": USER_A_ID,
+                    "file_role": "SLIDES",
+                    "storage_path": "test/path/slides.pdf",
+                    "original_filename": "slides.pdf",
+                }
+            ]
+
+    captured = {}
+
+    class CapturingEvaluator(MockAIEvaluationPipeline):
+        async def evaluate_presentation(self, project_meta, slide_pages, transcript, **kwargs):
+            captured["slide_images"] = kwargs.get("slide_images")
+            return await super().evaluate_presentation(project_meta, slide_pages, transcript)
+
+    service = EvaluationService(
+        eval_repo=mock_repo,
+        file_repo=SlideMockFileRepository(),
+        transcriber=MockTranscriptionService(),
+        evaluator=CapturingEvaluator(),
+    )
+
+    async def fake_get_file_bytes(_storage_path: str) -> bytes:
+        return pdf_bytes
+
+    monkeypatch.setattr(service, "get_file_bytes", fake_get_file_bytes)
+    await service.run_evaluation_pipeline(EVAL_ID, PROJECT_ID, USER_A_ID)
+
+    assert mock_repo.evaluations_db[EVAL_ID]["status"] in ("COMPLETED", "PARTIAL")
+    assert len(captured["slide_images"]) == 1
+    assert captured["slide_images"][0]["page_number"] == 1
+    assert captured["slide_images"][0]["source"] == "rendered_page"

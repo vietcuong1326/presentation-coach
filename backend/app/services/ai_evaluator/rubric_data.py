@@ -129,7 +129,7 @@ RUBRIC_CRITERIA: List[Dict[str, Any]] = [
         "category": "CONTENT_AND_DESIGN",
         "category_label": "I. Content and Presentation Design",
         "scope": "GROUP",
-        "description": "Slide readability, text density, structure, and visual balance (MVP assesses extracted slide text structure/density; visual graphics/colors are not directly inspected).",
+        "description": "Slide readability, text density, layout structure, visual balance, color contrast, and relevance/quality of graphics and charts (uses rendered slide images or extracted graphics when available; falls back to text structure when image rendering is unavailable).",
         "mvp_supported": True,
         "level_descriptors": {
             5: "Slides are visually appealing, professional, and highly consistent. Text, images, graphics, and multimedia are well-balanced, readable, and effectively support the spoken content. The design enhances comprehension without unnecessary distractions.",

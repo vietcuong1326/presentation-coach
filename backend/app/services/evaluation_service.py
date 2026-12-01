@@ -11,8 +11,14 @@ from app.core.errors import AppException
 from app.repositories.project_repository import project_repository, ProjectRepository
 from app.repositories.file_repository import file_repository, FileRepository
 from app.repositories.evaluation_repository import evaluation_repository, EvaluationRepository
-from app.services.file_processing.pdf_extractor import extract_text_from_pdf
-from app.services.file_processing.pptx_extractor import extract_text_from_pptx
+from app.services.file_processing.pdf_extractor import (
+    extract_text_from_pdf,
+    extract_images_from_pdf,
+)
+from app.services.file_processing.pptx_extractor import (
+    extract_text_from_pptx,
+    extract_images_from_pptx,
+)
 from app.services.file_processing.media_extractor import (
     extract_audio_from_video,
     extract_keyframes_from_video,
@@ -95,16 +101,25 @@ class EvaluationService:
             slide_file = next((f for f in files if f.get("file_role") == "SLIDES"), None)
             media_file = next((f for f in files if f.get("file_role") in ("AUDIO", "VIDEO")), None)
 
-            # 3. Extract slides text if present
+            # 3. Extract slides text and images if present
             slide_pages = []
+            slide_images: List[Dict[str, Any]] = []
             if slide_file:
                 file_bytes = await self.get_file_bytes(slide_file["storage_path"])
                 if file_bytes:
                     ext = slide_file["original_filename"].split(".")[-1].lower()
                     if ext == "pdf":
                         slide_pages = extract_text_from_pdf(file_bytes)
+                        try:
+                            slide_images = await asyncio.to_thread(extract_images_from_pdf, file_bytes)
+                        except Exception as img_exc:
+                            logger.warning(f"[{evaluation_id}] PDF slide image extraction skipped: {img_exc}")
                     elif ext == "pptx":
                         slide_pages = extract_text_from_pptx(file_bytes)
+                        try:
+                            slide_images = await asyncio.to_thread(extract_images_from_pptx, file_bytes)
+                        except Exception as img_exc:
+                            logger.warning(f"[{evaluation_id}] PPTX slide image extraction skipped: {img_exc}")
 
             # 3b. Extract supplementary documents (REPORT / OTHER) if present (e.g. for MCQ_TEST / references)
             supplementary_docs: List[Dict[str, Any]] = []
@@ -183,6 +198,8 @@ class EvaluationService:
                 eval_kwargs["supplementary_docs"] = supplementary_docs
             if video_keyframes:
                 eval_kwargs["video_keyframes"] = video_keyframes
+            if slide_images:
+                eval_kwargs["slide_images"] = slide_images
             report = await self.evaluator.evaluate_presentation(**eval_kwargs)
 
             # 6. Save Analysis Report

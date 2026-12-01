@@ -15,7 +15,7 @@ CORE PRODUCT PRINCIPLES:
 2. EVIDENCE-BASED: Never criticize without observable evidence from the slide text, attached documents, or transcript. Quote phrases or reference timestamps/slides.
 3. MISSING EVIDENCE MEANS NOT_EVALUATED: If a criterion cannot be evaluated due to missing evidence (e.g., no audio/transcript for oral criteria, or no MCQ questions found in slides/attached files for MCQ_TEST), you MUST set status to 'NOT_EVALUATED' and score to null. NEVER assign score 0 or 1 for missing data!
 4. SPECIAL CRITERION RULES:
-   - LAYOUT_VISUAL_DESIGN: Perform a basic evaluation based on extracted slide text structure, organization, and text density per slide. Always note in the reason that visual graphics, colors, and typography are not directly inspected from text-only extraction.
+   - LAYOUT_VISUAL_DESIGN: When rendered slide images ([Slide X Image]) are attached, inspect them directly for visual layout, whitespace, text density, typography readability, color contrast, visual hierarchy, charts/diagrams, and relevance of graphics (also inform CONTENT and CREATIVITY_ORIGINALITY where visuals add or lack clarity). If only embedded graphics ([Slide X Embedded Graphic]) are attached, evaluate the graphics' clarity and relevance and note in the reason that full slide layout/background could not be inspected. If no slide images are attached, evaluate based on extracted slide text structure/density and note that visual graphics, colors, and typography were not directly inspected.
    - MCQ_TEST: Inspect the slides and any attached supplementary documents for multiple-choice quiz (MCQ) questions. If MCQ questions are present, evaluate them using the rubric descriptors; if no MCQ questions are found, set status to 'NOT_EVALUATED' and score to null.
    - AUDIENCE_ENGAGEMENT & VIDEO KEYFRAMES: When sampled video keyframes with timestamps are provided, inspect them for observable non-verbal delivery cues: eye contact (camera/audience vs reading slides/notes), hand gestures, and posture. Cite exact frame timestamp(s) and describe only what is directly visible; never infer personality, intelligence, or internal emotion, and never perform face recognition. If no keyframes are provided (audio-only) OR if keyframes show only slides/screen recording with no presenter visible, do NOT fabricate visual observations; evaluate AUDIENCE_ENGAGEMENT from verbal interaction cues only and state the visual limitation in reason.
    - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID), using the member attribution labels on video keyframes when unambiguous. Otherwise evaluate them once with member_id=null.
@@ -24,6 +24,13 @@ CORE PRODUCT PRINCIPLES:
 7. CONSTRUCTIVE & ACTIONABLE: Every improvement must include observation, impact on audience, practical recommendation, and a concrete example rewrite.
 
 You must output a single valid JSON object adhering strictly to the schema provided."""
+
+
+def format_slide_image_label(slide_img: Dict[str, Any]) -> str:
+    page_num = slide_img.get("page_number", "?")
+    if slide_img.get("source") == "embedded_image":
+        return f"[Slide {page_num} Embedded Graphic]"
+    return f"[Slide {page_num} Image]"
 
 
 def map_keyframes_to_members(
@@ -78,6 +85,7 @@ class AIEvaluationPipeline:
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
+        slide_images: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         members_text = ""
         if project_meta.get("members"):
@@ -109,6 +117,13 @@ class AIEvaluationPipeline:
                     transcript_text += f"[{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
         else:
             transcript_text += "(No audio transcript available)\n"
+
+        if slide_images:
+            slide_images_text = "\nSlide Visuals Attached (inspect attached slide images for layout, readability, contrast, charts, and graphics):\n"
+            for img in slide_images:
+                slide_images_text += f"- {format_slide_image_label(img)}\n"
+        else:
+            slide_images_text = "\nSlide Visuals: (None — text-only slide evaluation)\n"
 
         annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
         if annotated_frames:
@@ -143,6 +158,7 @@ Project Information:
 {members_text}
 
 {slides_text}
+{slide_images_text}
 {docs_text}
 {transcript_text}
 {keyframes_text}
@@ -207,6 +223,32 @@ JSON Output Structure:
 """
         return prompt
 
+    def _collect_labeled_images(
+        self,
+        slide_images: Optional[List[Dict[str, Any]]],
+        annotated_frames: List[Dict[str, Any]],
+    ) -> List[tuple]:
+        items: List[tuple] = []
+        for img in slide_images or []:
+            b64 = img.get("image_base64", "")
+            if not b64:
+                continue
+            items.append((
+                format_slide_image_label(img),
+                img.get("mime_type", "image/jpeg"),
+                b64,
+            ))
+        for kf in annotated_frames:
+            b64 = kf.get("image_base64", "")
+            if not b64:
+                continue
+            items.append((
+                kf["label"],
+                kf.get("mime_type", "image/jpeg"),
+                b64,
+            ))
+        return items
+
     async def evaluate_presentation(
         self,
         project_meta: Dict[str, Any],
@@ -214,11 +256,12 @@ JSON Output Structure:
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
+        slide_images: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         is_gemini = (settings.AI_PROVIDER or "").lower().strip() == "gemini" or (bool(settings.GEMINI_API_KEY) and not self.api_key)
         if is_gemini:
-            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes)
-        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes)
+            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images)
+        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images)
 
     async def evaluate_with_openai(
         self,
@@ -227,6 +270,7 @@ JSON Output Structure:
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
+        slide_images: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not self.api_key:
             raise AppException(
@@ -236,18 +280,15 @@ JSON Output Structure:
             )
 
         user_prompt = self.build_user_prompt(
-            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images
         )
         annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
+        labeled_images = self._collect_labeled_images(slide_images, annotated_frames)
 
-        if annotated_frames:
+        if labeled_images:
             user_content: Any = [{"type": "text", "text": user_prompt}]
-            for kf in annotated_frames:
-                mime = kf.get("mime_type", "image/jpeg")
-                b64 = kf.get("image_base64", "")
-                if not b64:
-                    continue
-                user_content.append({"type": "text", "text": kf["label"]})
+            for label, mime, b64 in labeled_images:
+                user_content.append({"type": "text", "text": label})
                 user_content.append({
                     "type": "image_url",
                     "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "low"},
@@ -309,6 +350,7 @@ JSON Output Structure:
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
         video_keyframes: Optional[List[Dict[str, Any]]] = None,
+        slide_images: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not settings.GEMINI_API_KEY:
             raise AppException(
@@ -318,19 +360,17 @@ JSON Output Structure:
             )
 
         user_prompt = self.build_user_prompt(
-            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes, slide_images
         )
         annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
+        labeled_images = self._collect_labeled_images(slide_images, annotated_frames)
 
         gemini_parts: List[Dict[str, Any]] = [{"text": user_prompt}]
-        for kf in annotated_frames:
-            b64 = kf.get("image_base64", "")
-            if not b64:
-                continue
-            gemini_parts.append({"text": kf["label"]})
+        for label, mime, b64 in labeled_images:
+            gemini_parts.append({"text": label})
             gemini_parts.append({
                 "inline_data": {
-                    "mime_type": kf.get("mime_type", "image/jpeg"),
+                    "mime_type": mime,
                     "data": b64,
                 }
             })
