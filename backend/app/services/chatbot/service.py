@@ -1,4 +1,5 @@
 from typing import Optional, Dict, Any, List
+import logging
 import httpx
 from app.core.config import settings
 from app.core.errors import AppException
@@ -7,6 +8,10 @@ from app.repositories.evaluation_repository import EvaluationRepository
 from app.repositories.file_repository import FileRepository
 from app.repositories.project_repository import ProjectRepository
 from app.services.chatbot.context_assembler import EvaluationContextAssembler
+from app.services.file_processing.pdf_extractor import extract_text_from_pdf
+from app.services.file_processing.pptx_extractor import extract_text_from_pptx
+
+logger = logging.getLogger(__name__)
 
 
 class ChatbotService:
@@ -57,13 +62,17 @@ class ChatbotService:
         transcript = await self.eval_repo.get_transcript(evaluation_id, user_id)
         files = await self.file_repo.list_files_by_evaluation(evaluation_id, user_id)
 
-        # Aggregate slide texts
+        # Aggregate slide texts (use cached extracted_slides if present, otherwise extract from storage on demand)
         slide_text_parts: List[str] = []
         for f in files:
             slides = f.get("extracted_slides") or []
+            if not slides and f.get("file_role") == "SLIDES" and f.get("storage_path") and settings.SUPABASE_URL:
+                slides = await self._extract_slides_from_storage(
+                    f["storage_path"], f.get("original_filename", "")
+                )
             for s in slides:
                 p_num = s.get("page_number")
-                txt = s.get("text", "").strip()
+                txt = (s.get("text") or "").strip()
                 if txt:
                     slide_text_parts.append(f"[Slide {p_num}]: {txt}")
         slide_text = "\n".join(slide_text_parts)
@@ -132,6 +141,28 @@ class ChatbotService:
             "evaluation_id": evaluation_id,
             "sessions": sessions,
         }
+
+    async def _extract_slides_from_storage(
+        self, storage_path: str, filename: str
+    ) -> List[Dict[str, Any]]:
+        """Best-effort slide text extraction from private Supabase Storage for chat context."""
+        if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+            return []
+        try:
+            dl_url = f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/presentations/{storage_path}"
+            headers = {"Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}"}
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.get(dl_url, headers=headers)
+                if resp.status_code != 200 or not resp.content:
+                    return []
+                ext = filename.split(".")[-1].lower() if "." in filename else ""
+                if ext == "pdf":
+                    return extract_text_from_pdf(resp.content)
+                if ext == "pptx":
+                    return extract_text_from_pptx(resp.content)
+        except Exception as exc:
+            logger.warning(f"On-demand slide extraction for chat skipped: {exc}")
+        return []
 
     async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
         is_gemini = (settings.AI_PROVIDER or "").lower().strip() == "gemini" or (bool(settings.GEMINI_API_KEY) and not self.api_key)

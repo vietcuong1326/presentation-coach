@@ -98,13 +98,17 @@ export default function EvaluationReport() {
 
   useEffect(() => {
     fetchStatusAndReport()
+  }, [token, evaluationId])
+
+  useEffect(() => {
+    if (errorMsg) return
+    if (statusData?.status !== 'PENDING' && statusData?.status !== 'PROCESSING') return
+
     const interval = setInterval(() => {
-      if (statusData?.status === 'PENDING' || statusData?.status === 'PROCESSING') {
-        fetchStatusAndReport()
-      }
+      fetchStatusAndReport()
     }, 4000)
     return () => clearInterval(interval)
-  }, [token, evaluationId, statusData?.status])
+  }, [token, evaluationId, statusData?.status, errorMsg])
 
   if (loading && !statusData) {
     return (

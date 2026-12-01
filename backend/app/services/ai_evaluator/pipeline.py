@@ -1,11 +1,97 @@
+import asyncio
 import json
+import re
 from typing import Dict, Any, List, Optional
 import httpx
+
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.core.errors import AppException
 from app.schemas.feedback import AnalysisReportPayload, CriterionResult
 from app.services.ai_evaluator.rubric_data import RUBRIC_CRITERIA, RUBRIC_LEVELS
+
+
+def parse_llm_json(raw_text: Optional[str]) -> Dict[str, Any]:
+    """
+    Robustly parses a JSON object from LLM output:
+    - Rejects empty responses with AI_OUTPUT_FORMAT_ERROR
+    - Strips Markdown code fences (```json ... ```)
+    - Falls back to extracting the outermost {...} object if extra prose surrounds JSON
+    """
+    if not raw_text or not isinstance(raw_text, str) or not raw_text.strip():
+        raise AppException(
+            code="AI_OUTPUT_FORMAT_ERROR",
+            message="Model returned an empty response instead of JSON.",
+            status_code=500,
+        )
+
+    cleaned = raw_text.strip()
+    fence_match = re.match(r"^```(?:json)?\s*\n?(.*?)\n?```\s*$", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as first_err:
+        start_idx = cleaned.find("{")
+        end_idx = cleaned.rfind("}")
+        if start_idx != -1 and end_idx > start_idx:
+            try:
+                parsed = json.loads(cleaned[start_idx : end_idx + 1])
+            except json.JSONDecodeError:
+                raise AppException(
+                    code="AI_OUTPUT_FORMAT_ERROR",
+                    message=f"Model output could not be parsed as JSON: {first_err}",
+                    status_code=500,
+                )
+        else:
+            raise AppException(
+                code="AI_OUTPUT_FORMAT_ERROR",
+                message=f"Model output could not be parsed as JSON: {first_err}",
+                status_code=500,
+            )
+
+    if not isinstance(parsed, dict):
+        raise AppException(
+            code="AI_OUTPUT_FORMAT_ERROR",
+            message="Model output JSON must be an object.",
+            status_code=500,
+        )
+    return parsed
+
+
+def extract_gemini_text(data: Dict[str, Any], error_code: str = "AI_EVALUATION_ERROR") -> str:
+    """Safely extracts generated text from a Gemini generateContent JSON response."""
+    prompt_feedback = data.get("promptFeedback") or {}
+    if prompt_feedback.get("blockReason"):
+        raise AppException(
+            code=error_code,
+            message=f"Gemini blocked the request ({prompt_feedback.get('blockReason')}).",
+            status_code=500,
+        )
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise AppException(
+            code=error_code,
+            message="Gemini returned no candidates.",
+            status_code=500,
+        )
+
+    cand = candidates[0] or {}
+    parts = (cand.get("content") or {}).get("parts") or []
+    text_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+    combined = "\n".join(text_chunks).strip()
+
+    if not combined:
+        finish_reason = cand.get("finishReason", "UNKNOWN")
+        raise AppException(
+            code=error_code,
+            message=f"Gemini returned empty content (finishReason={finish_reason}).",
+            status_code=500,
+        )
+    return combined
 
 
 SYSTEM_EVALUATION_PROMPT = """You are an expert English Presentation Coach evaluating a student's presentation according to the official Rubric v2.0 (11 criteria across 2 sections).
@@ -311,37 +397,51 @@ JSON Output Structure:
             "temperature": 0.2,
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code != 200:
+        last_error = None
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=120.0) as client:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        choices = data.get("choices") or []
+                        content = ((choices[0].get("message") or {}).get("content") if choices else None)
+                        parsed_json = parse_llm_json(content)
+                        return self._parse_and_validate_report(parsed_json, fill_missing_criteria=True)
+
                     err_text = resp.text
                     try:
                         err_json = resp.json()
                         err_detail = err_json.get("error", {}).get("message", err_text)
                     except Exception:
                         err_detail = err_text[:200]
+                    last_error = f"OpenAI evaluation failed ({resp.status_code}): {err_detail}"
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                        await asyncio.sleep(1.0)
+                        continue
                     raise AppException(
                         code="AI_EVALUATION_ERROR",
-                        message=f"OpenAI evaluation failed ({resp.status_code}): {err_detail}",
+                        message=last_error,
                         status_code=500,
                     )
-                data = resp.json()
-                content = data["choices"][0]["message"]["content"]
-                parsed_json = json.loads(content)
-                return self._parse_and_validate_report(parsed_json)
-        except json.JSONDecodeError as e:
-            raise AppException(
-                code="AI_OUTPUT_FORMAT_ERROR",
-                message=f"Model output could not be parsed as JSON: {str(e)}",
-                status_code=500,
-            )
-        except httpx.RequestError as e:
-            raise AppException(
-                code="AI_NETWORK_ERROR",
-                message=f"Network error communicating with AI evaluation service: {str(e)}",
-                status_code=500,
-            )
+            except AppException:
+                raise
+            except (httpx.TimeoutException, httpx.RequestError) as e:
+                last_error = f"Network error communicating with AI evaluation service: {str(e)}"
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                raise AppException(
+                    code="AI_NETWORK_ERROR",
+                    message=last_error,
+                    status_code=500,
+                )
+
+        raise AppException(
+            code="AI_EVALUATION_ERROR",
+            message=last_error or "OpenAI evaluation failed.",
+            status_code=500,
+        )
 
     async def evaluate_with_gemini(
         self,
@@ -399,44 +499,48 @@ JSON Output Structure:
         last_error = None
         for candidate in candidates:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={settings.GEMINI_API_KEY}"
-            try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    resp = await client.post(url, json=payload)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        content = data["candidates"][0]["content"]["parts"][0]["text"]
-                        parsed_json = json.loads(content)
-                        return self._parse_and_validate_report(parsed_json)
+            for attempt in range(2):
+                try:
+                    async with httpx.AsyncClient(timeout=120.0) as client:
+                        resp = await client.post(url, json=payload)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            content = extract_gemini_text(data, error_code="AI_EVALUATION_ERROR")
+                            parsed_json = parse_llm_json(content)
+                            return self._parse_and_validate_report(parsed_json, fill_missing_criteria=True)
 
-                    err_text = resp.text
-                    try:
-                        err_json = resp.json()
-                        err_detail = err_json.get("error", {}).get("message", err_text)
-                    except Exception:
-                        err_detail = err_text[:200]
-                    last_error = f"Gemini evaluation failed on {candidate} ({resp.status_code}): {err_detail}"
-                    if resp.status_code in (404, 503) and candidate != candidates[-1]:
+                        err_text = resp.text
+                        try:
+                            err_json = resp.json()
+                            err_detail = err_json.get("error", {}).get("message", err_text)
+                        except Exception:
+                            err_detail = err_text[:200]
+                        last_error = f"Gemini evaluation failed on {candidate} ({resp.status_code}): {err_detail}"
+
+                        if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                            await asyncio.sleep(1.0)
+                            continue
+                        if resp.status_code in (404, 429, 503) and candidate != candidates[-1]:
+                            break
+                        raise AppException(
+                            code="AI_EVALUATION_ERROR",
+                            message=last_error,
+                            status_code=500,
+                        )
+                except AppException:
+                    raise
+                except (httpx.TimeoutException, httpx.RequestError) as e:
+                    last_error = f"Network error communicating with Gemini evaluation service on {candidate}: {str(e)}"
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
                         continue
+                    if candidate != candidates[-1]:
+                        break
                     raise AppException(
-                        code="AI_EVALUATION_ERROR",
+                        code="AI_NETWORK_ERROR",
                         message=last_error,
                         status_code=500,
                     )
-            except json.JSONDecodeError as e:
-                raise AppException(
-                    code="AI_OUTPUT_FORMAT_ERROR",
-                    message=f"Model output could not be parsed as JSON: {str(e)}",
-                    status_code=500,
-                )
-            except httpx.RequestError as e:
-                last_error = f"Network error communicating with Gemini evaluation service on {candidate}: {str(e)}"
-                if candidate != candidates[-1]:
-                    continue
-                raise AppException(
-                    code="AI_NETWORK_ERROR",
-                    message=last_error,
-                    status_code=500,
-                )
 
         raise AppException(
             code="AI_EVALUATION_ERROR",
@@ -444,26 +548,78 @@ JSON Output Structure:
             status_code=500,
         )
 
-    def _parse_and_validate_report(self, parsed_json: Dict[str, Any]) -> AnalysisReportPayload:
+    def _parse_and_validate_report(
+        self,
+        parsed_json: Dict[str, Any],
+        fill_missing_criteria: bool = False,
+    ) -> AnalysisReportPayload:
+        if not isinstance(parsed_json, dict):
+            raise AppException(
+                code="AI_OUTPUT_VALIDATION_ERROR",
+                message="Evaluation report JSON must be an object.",
+                status_code=500,
+            )
+
+        # Normalize top-level list fields if model returned null
+        for list_key in ("strengths", "improvements", "criterion_results", "priority_actions"):
+            if parsed_json.get(list_key) is None:
+                parsed_json[list_key] = []
+
         # Normalize criterion_results consistency
+        seen_criteria = set()
         for crit in parsed_json.get("criterion_results", []):
+            if not isinstance(crit, dict):
+                continue
+            if crit.get("criterion_id"):
+                seen_criteria.add(crit["criterion_id"])
             status = crit.get("status")
             if status == "NOT_EVALUATED":
                 crit["score"] = None
                 crit["level"] = None
                 crit["confidence"] = None
-            elif status == "EVALUATED" and isinstance(crit.get("score"), int) and crit["score"] in RUBRIC_LEVELS:
-                crit["level"] = RUBRIC_LEVELS[crit["score"]]
+            elif status == "EVALUATED":
+                raw_score = crit.get("score")
+                if isinstance(raw_score, float) and raw_score.is_integer():
+                    crit["score"] = int(raw_score)
+                elif isinstance(raw_score, str) and raw_score.strip().isdigit():
+                    crit["score"] = int(raw_score.strip())
+                if isinstance(crit.get("score"), int) and crit["score"] in RUBRIC_LEVELS:
+                    crit["level"] = RUBRIC_LEVELS[crit["score"]]
+
+        if fill_missing_criteria:
+            for c in RUBRIC_CRITERIA:
+                if c["id"] not in seen_criteria:
+                    parsed_json["criterion_results"].append({
+                        "criterion_id": c["id"],
+                        "scope": c["scope"],
+                        "member_id": None,
+                        "status": "NOT_EVALUATED",
+                        "score": None,
+                        "level": None,
+                        "reason": "Criterion was omitted by the evaluator and could not be verified.",
+                        "evidence_ids": [],
+                        "confidence": None,
+                    })
 
         # Calculate counts
-        eval_count = sum(1 for c in parsed_json.get("criterion_results", []) if c.get("status") == "EVALUATED")
-        not_eval_count = sum(1 for c in parsed_json.get("criterion_results", []) if c.get("status") == "NOT_EVALUATED")
-        if "evidence_coverage" in parsed_json.get("evaluation_summary", {}):
-            parsed_json["evaluation_summary"]["evidence_coverage"]["evaluated_criteria"] = eval_count
-            parsed_json["evaluation_summary"]["evidence_coverage"]["not_evaluated_criteria"] = not_eval_count
+        eval_count = sum(1 for c in parsed_json.get("criterion_results", []) if isinstance(c, dict) and c.get("status") == "EVALUATED")
+        not_eval_count = sum(1 for c in parsed_json.get("criterion_results", []) if isinstance(c, dict) and c.get("status") == "NOT_EVALUATED")
+        summary = parsed_json.get("evaluation_summary")
+        if isinstance(summary, dict):
+            if not isinstance(summary.get("evidence_coverage"), dict):
+                summary["evidence_coverage"] = {}
+            summary["evidence_coverage"]["evaluated_criteria"] = eval_count
+            summary["evidence_coverage"]["not_evaluated_criteria"] = not_eval_count
 
         # Validate with Pydantic
-        return AnalysisReportPayload(**parsed_json)
+        try:
+            return AnalysisReportPayload(**parsed_json)
+        except ValidationError as exc:
+            raise AppException(
+                code="AI_OUTPUT_VALIDATION_ERROR",
+                message=f"Model output failed schema validation: {exc.errors()[0].get('msg', str(exc))}",
+                status_code=500,
+            )
 
 
 ai_evaluation_pipeline = AIEvaluationPipeline()

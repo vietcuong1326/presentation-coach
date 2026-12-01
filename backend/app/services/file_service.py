@@ -44,8 +44,22 @@ class FileService:
                 status_code=404,
             )
 
-        # 2. Validate file size
+        # 2. Validate file role, size, and extension
+        allowed_roles = {"SLIDES", "AUDIO", "VIDEO", "REPORT", "OTHER"}
+        if file_role not in allowed_roles:
+            raise AppException(
+                code="UNSUPPORTED_FILE_ROLE",
+                message=f"Unsupported file role '{file_role}'. Allowed: {', '.join(sorted(allowed_roles))}",
+                status_code=400,
+            )
+
         size_bytes = len(file_bytes)
+        if size_bytes == 0:
+            raise AppException(
+                code="EMPTY_FILE",
+                message="Uploaded file is empty.",
+                status_code=400,
+            )
         ext = Path(original_filename).suffix.lower()
 
         if file_role == "SLIDES":

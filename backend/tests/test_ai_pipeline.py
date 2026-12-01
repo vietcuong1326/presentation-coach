@@ -179,6 +179,8 @@ class MockEvaluationRepository(EvaluationRepository):
     async def update_status(self, evaluation_id: str, status: str, error_code=None, error_message=None):
         if evaluation_id in self.evaluations_db:
             self.evaluations_db[evaluation_id]["status"] = status
+            self.evaluations_db[evaluation_id]["error_code"] = error_code
+            self.evaluations_db[evaluation_id]["error_message"] = error_message
             return True
         return False
 
@@ -734,3 +736,130 @@ async def test_evaluation_service_passes_slide_images_from_pdf(monkeypatch):
     assert len(captured["slide_images"]) == 1
     assert captured["slide_images"][0]["page_number"] == 1
     assert captured["slide_images"][0]["source"] == "rendered_page"
+
+
+@pytest.mark.asyncio
+async def test_gemini_edge_cases_fences_empty_safety_rate_limit_and_missing_criteria(monkeypatch):
+    import json
+    import httpx
+    from app.core.errors import AppException
+    from app.services.ai_evaluator.pipeline import parse_llm_json, extract_gemini_text
+
+    # 1. Markdown code fences + surrounding text
+    fenced = "Here is the evaluation:\n```json\n" + json.dumps(make_valid_report_dict()) + "\n```\n"
+    parsed = parse_llm_json(fenced)
+    assert parsed["evaluation_summary"]["headline"] == make_valid_report_dict()["evaluation_summary"]["headline"]
+
+    # 2. Empty response & malformed JSON
+    with pytest.raises(AppException) as empty_exc:
+        parse_llm_json("   ")
+    assert empty_exc.value.code == "AI_OUTPUT_FORMAT_ERROR"
+
+    with pytest.raises(AppException) as bad_exc:
+        parse_llm_json("{not valid json")
+    assert bad_exc.value.code == "AI_OUTPUT_FORMAT_ERROR"
+
+    # 3. Safety block / empty candidates
+    with pytest.raises(AppException) as safety_exc:
+        extract_gemini_text({"promptFeedback": {"blockReason": "SAFETY"}})
+    assert safety_exc.value.code == "AI_EVALUATION_ERROR"
+
+    with pytest.raises(AppException) as nocand_exc:
+        extract_gemini_text({"candidates": []})
+    assert nocand_exc.value.code == "AI_EVALUATION_ERROR"
+
+    # 4. Rate limit 429 retry then success + missing criteria filled to 11
+    pipeline = AIEvaluationPipeline()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gemini-key")
+
+    async def no_sleep(_sec):
+        return None
+
+    monkeypatch.setattr("app.services.ai_evaluator.pipeline.asyncio.sleep", no_sleep)
+
+    calls = {"count": 0}
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = json.dumps(data)
+
+        def json(self):
+            return self._data
+
+    async def fake_post_429_then_ok(self, url, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return FakeResp(429, {"error": {"message": "Rate limit exceeded"}})
+        return FakeResp(200, {
+            "candidates": [{"content": {"parts": [{"text": fenced}]}}]
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post_429_then_ok)
+    report = await pipeline.evaluate_with_gemini(
+        {"title": "Test", "presentation_type": "INDIVIDUAL"},
+        [{"page_number": 1, "text": "Slide 1"}],
+        {"full_text": "Hello", "segments": []},
+    )
+    assert calls["count"] == 2
+    assert len(report.criterion_results) == 11
+    assert report.evaluation_summary.evidence_coverage.evaluated_criteria == 1
+    assert report.evaluation_summary.evidence_coverage.not_evaluated_criteria == 10
+
+
+@pytest.mark.asyncio
+async def test_duplicate_evaluation_prevention_and_error_code_preservation(monkeypatch):
+    from app.core.errors import AppException
+
+    mock_repo = MockEvaluationRepository()
+    service = EvaluationService(
+        eval_repo=mock_repo,
+        file_repo=MockFileRepository(),
+        transcriber=MockTranscriptionService(),
+        evaluator=MockAIEvaluationPipeline(),
+    )
+
+    first = await service.start_evaluation(PROJECT_ID, USER_A_ID)
+    assert first["status"] == "PENDING"
+    assert first["already_running"] is False
+
+    second = await service.start_evaluation(PROJECT_ID, USER_A_ID)
+    assert second["status"] == "PROCESSING"
+    assert second["already_running"] is True
+
+    # Verify AI error code is preserved
+    class FailingEvaluator(MockAIEvaluationPipeline):
+        async def evaluate_presentation(self, project_meta, slide_pages, transcript, **kwargs):
+            raise AppException(code="AI_OUTPUT_FORMAT_ERROR", message="Bad JSON", status_code=500)
+
+    async def mock_bytes(_path: str):
+        return b"audio"
+
+    service_ai_fail = EvaluationService(
+        eval_repo=mock_repo,
+        file_repo=MockFileRepository(),
+        transcriber=MockTranscriptionService(),
+        evaluator=FailingEvaluator(),
+    )
+    monkeypatch.setattr(service_ai_fail, "get_file_bytes", mock_bytes)
+    await service_ai_fail.run_evaluation_pipeline(EVAL_ID, PROJECT_ID, USER_A_ID)
+    assert mock_repo.evaluations_db[EVAL_ID]["status"] == "FAILED"
+    assert mock_repo.evaluations_db[EVAL_ID]["error_code"] == "AI_OUTPUT_FORMAT_ERROR"
+
+    # Verify DB failure preserves DATABASE_ERROR
+    class DbFailRepo(MockEvaluationRepository):
+        async def save_analysis_report(self, *args, **kwargs):
+            raise AppException(code="DATABASE_ERROR", message="DB down", status_code=500)
+
+    db_fail_repo = DbFailRepo()
+    service_db_fail = EvaluationService(
+        eval_repo=db_fail_repo,
+        file_repo=MockFileRepository(),
+        transcriber=MockTranscriptionService(),
+        evaluator=MockAIEvaluationPipeline(),
+    )
+    monkeypatch.setattr(service_db_fail, "get_file_bytes", mock_bytes)
+    await service_db_fail.run_evaluation_pipeline(EVAL_ID, PROJECT_ID, USER_A_ID)
+    assert db_fail_repo.evaluations_db[EVAL_ID]["status"] == "FAILED"
+    assert db_fail_repo.evaluations_db[EVAL_ID]["error_code"] == "DATABASE_ERROR"

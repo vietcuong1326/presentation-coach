@@ -21,7 +21,7 @@ class EvaluationContextAssembler:
         transcript: Optional[Dict[str, Any]],
         slide_text: Optional[str] = None,
     ) -> str:
-        project_name = project.get("name", "Untitled Presentation")
+        project_name = project.get("title") or project.get("name") or "Untitled Presentation"
         presentation_type = project.get("presentation_type", "INDIVIDUAL")
         members = project.get("members", [])
         member_desc = ", ".join(

@@ -4,9 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-# Install FFmpeg for MP4 audio extraction
+# Install FFmpeg (media extraction) and LibreOffice Impress (PPTX slide rendering)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg libreoffice-impress \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

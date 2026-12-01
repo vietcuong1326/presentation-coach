@@ -57,7 +57,16 @@ def extract_text_from_pptx(file_source: Union[str, Path, bytes]) -> List[Dict[st
 
 
 def _find_libreoffice_binary() -> Optional[str]:
-    return shutil.which("soffice") or shutil.which("libreoffice")
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
 
 
 def _iter_picture_shapes(shapes: Iterable[Any]):
@@ -161,9 +170,11 @@ def extract_images_from_pptx(
                 else:
                     pptx_path = Path(file_source)
 
+                lo_profile_uri = (tmp_path / "lo_profile").as_uri()
                 res = subprocess.run(
                     [
                         soffice_bin,
+                        f"-env:UserInstallation={lo_profile_uri}",
                         "--headless",
                         "--convert-to", "pdf",
                         "--outdir", str(tmp_path),

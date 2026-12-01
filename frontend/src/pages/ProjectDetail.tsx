@@ -58,7 +58,7 @@ export default function ProjectDetail() {
     if (!token || !projectId) return
     try {
       const data = await api.listProjectEvaluations(token, projectId)
-      setProjectEvals(data.filter((ev) => ev.status === 'COMPLETED' || ev.status === 'PARTIAL'))
+      setProjectEvals(data.filter((ev) => ev.status !== 'PENDING'))
     } catch (err) {
       console.error('Failed to load project evaluations:', err)
     }
@@ -453,17 +453,19 @@ export default function ProjectDetail() {
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      Reopen Report
+                      {ev.status === 'PROCESSING' ? 'View Progress' : ev.status === 'FAILED' ? 'View Error' : 'Reopen Report'}
                       <ArrowRight className="w-3 h-3" />
                     </button>
-                    <button
-                      onClick={() => navigate(`/evaluations/${ev.id}/report?chat=open`)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
-                      title="Open Chat"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      Chat
-                    </button>
+                    {(ev.status === 'COMPLETED' || ev.status === 'PARTIAL') && (
+                      <button
+                        onClick={() => navigate(`/evaluations/${ev.id}/report?chat=open`)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                        title="Open Chat"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Chat
+                      </button>
+                    )}
                     <button
                       onClick={() => handleDeleteEvaluation(ev.id)}
                       disabled={deletingEvalId === ev.id}

@@ -1,10 +1,13 @@
-from datetime import datetime
+from datetime import datetime, timezone
+import logging
 from typing import List, Optional, Dict, Any
 from uuid import UUID
 import httpx
 
 from app.core.config import settings
 from app.core.errors import AppException
+
+logger = logging.getLogger(__name__)
 
 
 class EvaluationRepository:
@@ -90,11 +93,27 @@ class EvaluationRepository:
             "error_message": error_message,
         }
         if status in ("COMPLETED", "PARTIAL", "FAILED"):
-            payload["completed_at"] = datetime.utcnow().isoformat()
+            payload["completed_at"] = datetime.now(timezone.utc).isoformat()
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.patch(url, json=payload, headers=self.headers)
+            if resp.status_code not in (200, 204):
+                logger.warning(f"Failed to update evaluation {evaluation_id} status to {status}: {resp.status_code} {resp.text[:200]}")
             return resp.status_code in (200, 204)
+
+    async def claim_pending_evaluation(self, evaluation_id: str, user_id: str) -> bool:
+        """Atomically transitions an evaluation from PENDING to PROCESSING to prevent duplicate runs."""
+        url = (
+            f"{self.base_url}/rest/v1/evaluations"
+            f"?id=eq.{evaluation_id}&user_id=eq.{user_id}&status=eq.PENDING"
+        )
+        payload = {"status": "PROCESSING", "error_code": None, "error_message": None}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.patch(url, json=payload, headers=self.headers)
+            if resp.status_code == 200:
+                rows = resp.json()
+                return len(rows) > 0
+            return False
 
     async def save_transcript(
         self,
@@ -112,15 +131,25 @@ class EvaluationRepository:
             "segments": segments,
             "provider": provider,
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=payload, headers=self.headers)
-            if resp.status_code not in (200, 201):
-                raise AppException(
-                    code="DATABASE_ERROR",
-                    message=f"Failed to persist transcript: {resp.text}",
-                    status_code=500,
-                )
-            return resp.json()[0]
+        last_err = ""
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(url, json=payload, headers=self.headers)
+                    if resp.status_code in (200, 201):
+                        return resp.json()[0]
+                    last_err = f"{resp.status_code} {resp.text[:200]}"
+                    if resp.status_code < 500 or attempt == 1:
+                        break
+            except httpx.RequestError as exc:
+                last_err = str(exc)
+                if attempt == 1:
+                    break
+        raise AppException(
+            code="DATABASE_ERROR",
+            message=f"Failed to persist transcript: {last_err}",
+            status_code=500,
+        )
 
     async def get_transcript(self, evaluation_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         # Verify ownership through evaluation
@@ -146,22 +175,50 @@ class EvaluationRepository:
         version: int = 1,
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/rest/v1/analysis_reports"
-        payload = {
-            "evaluation_id": evaluation_id,
-            "version": version,
-            "report_json": report_json,
-            "evaluated_count": evaluated_count,
-            "not_evaluated_count": not_evaluated_count,
-        }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=payload, headers=self.headers)
-            if resp.status_code not in (200, 201):
-                raise AppException(
-                    code="DATABASE_ERROR",
-                    message=f"Failed to persist analysis report: {resp.text}",
-                    status_code=500,
-                )
-            return resp.json()[0]
+        current_version = version
+        last_err = ""
+        for attempt in range(3):
+            payload = {
+                "evaluation_id": evaluation_id,
+                "version": current_version,
+                "report_json": report_json,
+                "evaluated_count": evaluated_count,
+                "not_evaluated_count": not_evaluated_count,
+            }
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(url, json=payload, headers=self.headers)
+                    if resp.status_code in (200, 201):
+                        return resp.json()[0]
+                    if resp.status_code == 409:
+                        # Version already exists; query max version and retry with next version
+                        latest_resp = await client.get(
+                            url,
+                            params={
+                                "evaluation_id": f"eq.{evaluation_id}",
+                                "select": "version",
+                                "order": "version.desc",
+                                "limit": "1",
+                            },
+                            headers=self.headers,
+                        )
+                        if latest_resp.status_code == 200 and latest_resp.json():
+                            current_version = int(latest_resp.json()[0].get("version", current_version)) + 1
+                        else:
+                            current_version += 1
+                        continue
+                    last_err = f"{resp.status_code} {resp.text[:200]}"
+                    if resp.status_code < 500 or attempt == 2:
+                        break
+            except httpx.RequestError as exc:
+                last_err = str(exc)
+                if attempt == 2:
+                    break
+        raise AppException(
+            code="DATABASE_ERROR",
+            message=f"Failed to persist analysis report: {last_err}",
+            status_code=500,
+        )
 
     async def get_latest_report(self, evaluation_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         # Verify ownership through evaluation

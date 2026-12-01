@@ -7,6 +7,7 @@ import httpx
 from app.core.config import settings
 from app.core.errors import AppException
 from app.schemas.transcript import TranscriptSegment
+from app.services.ai_evaluator.pipeline import extract_gemini_text, parse_llm_json
 
 
 class TranscriptionService:
@@ -172,23 +173,25 @@ class TranscriptionService:
                     resp = await client.post(url, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
-                        raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-                        parsed = json.loads(raw_text)
+                        raw_text = extract_gemini_text(data, error_code="TRANSCRIPTION_ERROR")
+                        parsed = parse_llm_json(raw_text)
 
-                        raw_segments = parsed.get("segments", [])
+                        raw_segments = parsed.get("segments") or []
                         segments: List[TranscriptSegment] = []
                         for s in raw_segments:
+                            if not isinstance(s, dict):
+                                continue
                             segments.append(
                                 TranscriptSegment(
                                     start=round(float(s.get("start", 0.0)), 2),
                                     end=round(float(s.get("end", 0.0)), 2),
-                                    text=s.get("text", "").strip(),
+                                    text=(s.get("text") or "").strip(),
                                 )
                             )
 
                         return {
-                            "language": parsed.get("language", "en"),
-                            "full_text": parsed.get("full_text", "").strip(),
+                            "language": parsed.get("language") or "en",
+                            "full_text": (parsed.get("full_text") or "").strip(),
                             "segments": [seg.model_dump() for seg in segments],
                             "provider": "gemini",
                         }

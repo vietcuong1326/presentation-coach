@@ -44,6 +44,7 @@ class EvaluationService:
         self.transcriber = transcriber
         self.evaluator = evaluator
         self.proj_repo = proj_repo or project_repository
+        self._active_evaluations: set[str] = set()
 
     async def get_file_bytes(self, storage_path: str) -> bytes:
         """Downloads private file bytes from Supabase storage."""
@@ -81,7 +82,15 @@ class EvaluationService:
 
         # Retrieve existing PENDING evaluation that has uploaded files attached
         eval_id = await self.file_repo.get_or_create_pending_evaluation(project_id, user_id)
-        return {"id": eval_id, "status": "PENDING"}
+        if eval_id in self._active_evaluations:
+            return {"id": eval_id, "status": "PROCESSING", "already_running": True}
+
+        existing = await self.eval_repo.get_by_id(eval_id, user_id)
+        if existing and existing.get("status") == "PROCESSING":
+            return {"id": eval_id, "status": "PROCESSING", "already_running": True}
+
+        self._active_evaluations.add(eval_id)
+        return {"id": eval_id, "status": "PENDING", "already_running": False}
 
     async def run_evaluation_pipeline(self, evaluation_id: str, project_id: str, user_id: str):
         """Asynchronous execution of extraction, transcription and AI evaluation."""
@@ -219,13 +228,17 @@ class EvaluationService:
             await self.eval_repo.update_status(evaluation_id, final_status)
 
         except Exception as e:
-            logger.error(f"Evaluation pipeline failed for {evaluation_id}: {str(e)}", exc_info=True)
+            err_code = e.code if isinstance(e, AppException) else "PIPELINE_ERROR"
+            err_msg = e.message if isinstance(e, AppException) else str(e)
+            logger.error(f"Evaluation pipeline failed for {evaluation_id} ({err_code}): {err_msg}", exc_info=True)
             await self.eval_repo.update_status(
                 evaluation_id=evaluation_id,
                 status="FAILED",
-                error_code="PIPELINE_ERROR",
-                error_message=f"Evaluation failed: {str(e)[:400]}",
+                error_code=err_code,
+                error_message=f"Evaluation failed: {err_msg[:400]}",
             )
+        finally:
+            self._active_evaluations.discard(evaluation_id)
 
     async def get_evaluation_status(self, evaluation_id: str, user_id: str) -> EvaluationStatusResponse:
         eval_row = await self.eval_repo.get_by_id(evaluation_id, user_id)

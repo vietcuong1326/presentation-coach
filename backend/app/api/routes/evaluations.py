@@ -1,5 +1,5 @@
 from typing import List
-from fastapi import APIRouter, Depends, BackgroundTasks, status
+from fastapi import APIRouter, Depends, BackgroundTasks, Query, status
 from app.core.security import AuthenticatedUser, get_current_user
 from app.schemas.evaluation import EvaluationCreateResponse, EvaluationStatusResponse, EvaluationListItem
 from app.services.evaluation_service import evaluation_service, EvaluationService
@@ -29,15 +29,16 @@ async def create_evaluation(
     init_res = await service.start_evaluation(project_id, current_user.id)
     eval_id = init_res["id"]
 
-    # Schedule background processing
-    background_tasks.add_task(
-        service.run_evaluation_pipeline,
-        evaluation_id=eval_id,
-        project_id=project_id,
-        user_id=current_user.id,
-    )
+    # Schedule background processing only if not already running
+    if not init_res.get("already_running"):
+        background_tasks.add_task(
+            service.run_evaluation_pipeline,
+            evaluation_id=eval_id,
+            project_id=project_id,
+            user_id=current_user.id,
+        )
 
-    return EvaluationCreateResponse(id=eval_id, status="PENDING")
+    return EvaluationCreateResponse(id=eval_id, status=init_res["status"])
 
 
 @router.get(
@@ -58,7 +59,7 @@ async def list_project_evaluations(
     response_model=List[EvaluationListItem],
 )
 async def list_evaluations(
-    limit: int = 30,
+    limit: int = Query(30, ge=1, le=100),
     current_user: AuthenticatedUser = Depends(get_current_user),
     service: EvaluationService = Depends(get_evaluation_service),
 ):
