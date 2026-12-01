@@ -17,12 +17,53 @@ CORE PRODUCT PRINCIPLES:
 4. SPECIAL CRITERION RULES:
    - LAYOUT_VISUAL_DESIGN: Perform a basic evaluation based on extracted slide text structure, organization, and text density per slide. Always note in the reason that visual graphics, colors, and typography are not directly inspected from text-only extraction.
    - MCQ_TEST: Inspect the slides and any attached supplementary documents for multiple-choice quiz (MCQ) questions. If MCQ questions are present, evaluate them using the rubric descriptors; if no MCQ questions are found, set status to 'NOT_EVALUATED' and score to null.
-   - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID). Otherwise evaluate them once with member_id=null.
+   - AUDIENCE_ENGAGEMENT & VIDEO KEYFRAMES: When sampled video keyframes with timestamps are provided, inspect them for observable non-verbal delivery cues: eye contact (camera/audience vs reading slides/notes), hand gestures, and posture. Cite exact frame timestamp(s) and describe only what is directly visible; never infer personality, intelligence, or internal emotion, and never perform face recognition. If no keyframes are provided (audio-only) OR if keyframes show only slides/screen recording with no presenter visible, do NOT fabricate visual observations; evaluate AUDIENCE_ENGAGEMENT from verbal interaction cues only and state the visual limitation in reason.
+   - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID), using the member attribution labels on video keyframes when unambiguous. Otherwise evaluate them once with member_id=null.
 5. NON-REDUNDANT: Do not repeat the same feedback item under multiple criteria. Merge duplicate observations into one clear improvement item.
 6. NO HALLUCINATION: Never invent timestamps, transcript quotes, slide content, or student names.
 7. CONSTRUCTIVE & ACTIONABLE: Every improvement must include observation, impact on audience, practical recommendation, and a concrete example rewrite.
 
 You must output a single valid JSON object adhering strictly to the schema provided."""
+
+
+def map_keyframes_to_members(
+    video_keyframes: Optional[List[Dict[str, Any]]],
+    members: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Annotate each video keyframe with unambiguous member attribution based on time ranges."""
+    if not video_keyframes:
+        return []
+
+    member_list = members or []
+    annotated: List[Dict[str, Any]] = []
+    for kf in video_keyframes:
+        ts = float(kf.get("timestamp_seconds", 0.0))
+        matches = []
+        for m in member_list:
+            start = m.get("start_time_seconds")
+            end = m.get("end_time_seconds")
+            if start is not None and end is not None and float(start) <= ts <= float(end):
+                matches.append(m)
+
+        if len(matches) == 1:
+            m = matches[0]
+            m_id = m.get("id") or m.get("name")
+            label = f"[Video Frame at {ts:.1f}s — Member: {m.get('name')} (member_id: {m_id})]"
+            attr_member_id = str(m_id) if m_id is not None else None
+        elif len(matches) > 1:
+            names = ", ".join(str(m.get("name", "Unknown")) for m in matches)
+            label = f"[Video Frame at {ts:.1f}s — Overlapping members: {names} (ambiguous attribution)]"
+            attr_member_id = None
+        else:
+            label = f"[Video Frame at {ts:.1f}s]"
+            attr_member_id = None
+
+        annotated.append({
+            **kf,
+            "label": label,
+            "member_id": attr_member_id,
+        })
+    return annotated
 
 
 class AIEvaluationPipeline:
@@ -36,6 +77,7 @@ class AIEvaluationPipeline:
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
+        video_keyframes: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         members_text = ""
         if project_meta.get("members"):
@@ -68,6 +110,14 @@ class AIEvaluationPipeline:
         else:
             transcript_text += "(No audio transcript available)\n"
 
+        annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
+        if annotated_frames:
+            keyframes_text = "\nVideo Keyframes Attached (inspect attached images for observable eye contact, gestures, posture):\n"
+            for kf in annotated_frames:
+                keyframes_text += f"- {kf['label']}\n"
+        else:
+            keyframes_text = "\nVideo Keyframes: (None — audio-only upload or no video frames extracted)\n"
+
         rubric_lines: List[str] = []
         current_cat = None
         for c in RUBRIC_CRITERIA:
@@ -95,6 +145,7 @@ Project Information:
 {slides_text}
 {docs_text}
 {transcript_text}
+{keyframes_text}
 
 RUBRIC CRITERIA TO EVALUATE (1 to 5 scale: 5=EXCELLENT, 4=GOOD, 3=SATISFACTORY, 2=LIMITED, 1=UNSATISFACTORY):
 {rubric_block}
@@ -162,11 +213,12 @@ JSON Output Structure:
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
+        video_keyframes: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         is_gemini = (settings.AI_PROVIDER or "").lower().strip() == "gemini" or (bool(settings.GEMINI_API_KEY) and not self.api_key)
         if is_gemini:
-            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs)
-        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs)
+            return await self.evaluate_with_gemini(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes)
+        return await self.evaluate_with_openai(project_meta, slide_pages, transcript, supplementary_docs, video_keyframes)
 
     async def evaluate_with_openai(
         self,
@@ -174,6 +226,7 @@ JSON Output Structure:
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
+        video_keyframes: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not self.api_key:
             raise AppException(
@@ -182,7 +235,25 @@ JSON Output Structure:
                 status_code=500,
             )
 
-        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript, supplementary_docs)
+        user_prompt = self.build_user_prompt(
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes
+        )
+        annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
+
+        if annotated_frames:
+            user_content: Any = [{"type": "text", "text": user_prompt}]
+            for kf in annotated_frames:
+                mime = kf.get("mime_type", "image/jpeg")
+                b64 = kf.get("image_base64", "")
+                if not b64:
+                    continue
+                user_content.append({"type": "text", "text": kf["label"]})
+                user_content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "low"},
+                })
+        else:
+            user_content = user_prompt
 
         url = "https://api.openai.com/v1/chat/completions"
         headers = {
@@ -194,7 +265,7 @@ JSON Output Structure:
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_EVALUATION_PROMPT},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": user_content},
             ],
             "temperature": 0.2,
         }
@@ -237,6 +308,7 @@ JSON Output Structure:
         slide_pages: List[Dict[str, Any]],
         transcript: Dict[str, Any],
         supplementary_docs: Optional[List[Dict[str, Any]]] = None,
+        video_keyframes: Optional[List[Dict[str, Any]]] = None,
     ) -> AnalysisReportPayload:
         if not settings.GEMINI_API_KEY:
             raise AppException(
@@ -245,7 +317,23 @@ JSON Output Structure:
                 status_code=500,
             )
 
-        user_prompt = self.build_user_prompt(project_meta, slide_pages, transcript, supplementary_docs)
+        user_prompt = self.build_user_prompt(
+            project_meta, slide_pages, transcript, supplementary_docs, video_keyframes
+        )
+        annotated_frames = map_keyframes_to_members(video_keyframes, project_meta.get("members"))
+
+        gemini_parts: List[Dict[str, Any]] = [{"text": user_prompt}]
+        for kf in annotated_frames:
+            b64 = kf.get("image_base64", "")
+            if not b64:
+                continue
+            gemini_parts.append({"text": kf["label"]})
+            gemini_parts.append({
+                "inline_data": {
+                    "mime_type": kf.get("mime_type", "image/jpeg"),
+                    "data": b64,
+                }
+            })
 
         model_name = settings.GEMINI_MODEL or "gemini-3.5-flash"
         candidates = [model_name]
@@ -259,7 +347,7 @@ JSON Output Structure:
             },
             "contents": [
                 {
-                    "parts": [{"text": user_prompt}],
+                    "parts": gemini_parts,
                 }
             ],
             "generationConfig": {

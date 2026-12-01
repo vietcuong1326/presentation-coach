@@ -28,13 +28,16 @@ actual paths.
 
 ## 3. Scope control
 
-Implement only the current task and MVP scope. Do not add: - Eye
-contact/posture analysis. - Face recognition or speaker identity
-recognition. - Revision Tracker. - PDF report export. - Admin portal. -
-Microservices or infrastructure not required by the current task.
+Implement only the current task and approved scope. Do not add: - Face
+recognition or speaker identity recognition. - Revision Tracker. - PDF
+report export. - Admin portal. - Microservices or infrastructure not
+required by the current task.
 
-Video in MVP is an audio source only: extract its audio track and
-analyze the audio.
+Video analysis uses FFmpeg audio extraction plus bounded keyframe
+sampling for **observable** delivery cues (eye contact, hand gestures,
+posture) under `AUDIENCE_ENGAGEMENT` when a presenter is visible. Do not
+infer personality, intelligence, or internal emotion, and do not
+fabricate visual observations for audio-only or screen-only recordings.
 
 If a requirement is ambiguous or conflicts with documentation: 1. Stop
 before making a broad architectural change. 2. Explain the ambiguity and

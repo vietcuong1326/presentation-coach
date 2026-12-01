@@ -255,3 +255,52 @@ def test_media_extractor_corrupt_file_handling(tmp_path):
         extract_audio_from_video(fake_video, out_audio)
 
     assert exc_info.value.code in ("FFMPEG_NOT_FOUND", "MEDIA_EXTRACTION_ERROR")
+
+
+def test_extract_keyframes_safe_fallback_when_empty_or_no_ffmpeg(monkeypatch):
+    from app.services.file_processing import media_extractor
+
+    assert media_extractor.extract_keyframes_from_video_bytes(b"") == []
+
+    monkeypatch.setattr(media_extractor, "is_ffmpeg_available", lambda: False)
+    assert media_extractor.extract_keyframes_from_video_bytes(b"fake-mp4-bytes") == []
+
+
+def test_extract_keyframes_from_video_bytes_success(monkeypatch):
+    import base64
+    from app.services.file_processing import media_extractor
+
+    monkeypatch.setattr(media_extractor, "is_ffmpeg_available", lambda: True)
+    monkeypatch.setattr(media_extractor, "_probe_video_duration_seconds", lambda _p: 20.0)
+
+    class FakeProc:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(cmd, **kwargs):
+        out_pattern = cmd[-1]
+        out_dir = Path(out_pattern).parent
+        (out_dir / "frame_0001.jpg").write_bytes(b"\xff\xd8\xff\xe0frame1")
+        (out_dir / "frame_0002.jpg").write_bytes(b"\xff\xd8\xff\xe0frame2")
+        return FakeProc()
+
+    monkeypatch.setattr(media_extractor.subprocess, "run", fake_run)
+    frames = media_extractor.extract_keyframes_from_video_bytes(b"fake-mp4", interval_seconds=10.0, max_frames=8)
+
+    assert len(frames) == 2
+    assert frames[0]["timestamp_seconds"] == 0.0
+    assert frames[1]["timestamp_seconds"] == 10.0
+    assert frames[0]["mime_type"] == "image/jpeg"
+    assert base64.b64decode(frames[0]["image_base64"]) == b"\xff\xd8\xff\xe0frame1"
+
+
+def test_extract_keyframes_from_video_path_missing_or_empty(tmp_path):
+    from app.services.file_processing import media_extractor
+
+    missing = tmp_path / "missing.mp4"
+    assert media_extractor.extract_keyframes_from_video(missing) == []
+
+    empty = tmp_path / "empty.mp4"
+    empty.write_bytes(b"")
+    assert media_extractor.extract_keyframes_from_video(empty) == []

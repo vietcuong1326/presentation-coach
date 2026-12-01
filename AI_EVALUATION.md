@@ -25,19 +25,22 @@ A score without explanation is not a successful evaluation.
                           supported by provider   pronunciation
                                                   limitations
 
-  MP4                     Audio track extracted   Same as audio; no
-                          by FFmpeg               visual/body-language
-                                                  assessment
+  MP4                     Audio track + sampled   Same as audio, plus
+                          keyframes extracted     observable eye contact,
+                          by FFmpeg               gestures, and posture
+                                                  when presenter is visible
 
   Project metadata        Topic, objectives,      Relevance and alignment
                           target audience         with stated objectives
 
   Member ranges           User-provided time      Approximate grouping of
-                          windows                 transcript segments
+                          windows                 transcript & video frames
   -----------------------------------------------------------------------
 
-Do not claim to assess eye contact, posture, audience reaction or visual
-engagement in this MVP.
+For audio-only uploads or screen-only video recordings where no presenter
+is visible, do not fabricate visual/body-language observations; evaluate
+`AUDIENCE_ENGAGEMENT` from verbal interaction cues only (or mark
+`NOT_EVALUATED` if insufficient) and state the visual limitation.
 
 ## 3. Pipeline
 

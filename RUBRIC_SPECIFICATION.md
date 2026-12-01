@@ -67,11 +67,14 @@ it must be marked `NOT_EVALUATED` with `score: null`.
   8    `AUDIENCE_ENGAGEMENT` Audience engagement       `INDIVIDUAL` Transcript
                                                                     questions,
                                                                     interactive
-                                                                    prompts,
-                                                                    audience address
-                                                                    (per member when
-                                                                    time ranges
-                                                                    exist)
+                                                                    prompts, and
+                                                                    observable eye
+                                                                    contact,
+                                                                    gestures, and
+                                                                    posture from
+                                                                    video keyframes
+                                                                    (when presenter
+                                                                    is visible)
 
   9    `SPEECH_PACE`         Speech Pace               `INDIVIDUAL` Audio/transcript
                                                                     pacing, pauses,

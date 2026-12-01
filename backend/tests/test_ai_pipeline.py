@@ -485,3 +485,143 @@ def test_parse_and_validate_report_allows_evaluated_mcq_and_normalizes_not_evalu
     assert validated.criterion_results[2].level is None
     assert validated.evaluation_summary.evidence_coverage.evaluated_criteria == 2
     assert validated.evaluation_summary.evidence_coverage.not_evaluated_criteria == 1
+
+
+def test_map_keyframes_to_members_attribution():
+    from app.services.ai_evaluator.pipeline import map_keyframes_to_members
+
+    members = [
+        {"id": "m1", "name": "Alice", "start_time_seconds": 0, "end_time_seconds": 30},
+        {"id": "m2", "name": "Bob", "start_time_seconds": 25, "end_time_seconds": 60},
+    ]
+    frames = [
+        {"timestamp_seconds": 10.0, "mime_type": "image/jpeg", "image_base64": "abc"},
+        {"timestamp_seconds": 28.0, "mime_type": "image/jpeg", "image_base64": "def"},
+        {"timestamp_seconds": 75.0, "mime_type": "image/jpeg", "image_base64": "ghi"},
+    ]
+    mapped = map_keyframes_to_members(frames, members)
+    assert len(mapped) == 3
+    assert mapped[0]["member_id"] == "m1"
+    assert "Alice" in mapped[0]["label"]
+    assert mapped[1]["member_id"] is None
+    assert "ambiguous attribution" in mapped[1]["label"]
+    assert mapped[2]["member_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_multimodal_video_payloads_gemini_and_openai(monkeypatch):
+    import json
+    import httpx
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "fake-openai-key")
+
+    valid_rep = make_valid_report_dict()
+    captured_payloads = []
+
+    class MockResp:
+        status_code = 200
+        def json(self):
+            return {
+                "candidates": [{"content": {"parts": [{"text": json.dumps(valid_rep)}]}}],
+                "choices": [{"message": {"content": json.dumps(valid_rep)}}],
+            }
+
+    async def mock_post(self, url, **kwargs):
+        captured_payloads.append((url, kwargs.get("json")))
+        return MockResp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    pipeline = AIEvaluationPipeline()
+    keyframes = [{"timestamp_seconds": 12.0, "mime_type": "image/jpeg", "image_base64": "ZmFrZQ=="}]
+
+    # Gemini with keyframes
+    await pipeline.evaluate_with_gemini(
+        project_meta={"title": "Video Demo", "members": []},
+        slide_pages=[],
+        transcript={"full_text": "Hello", "segments": []},
+        video_keyframes=keyframes,
+    )
+    gemini_parts = captured_payloads[0][1]["contents"][0]["parts"]
+    assert any("inline_data" in p for p in gemini_parts)
+
+    # OpenAI with keyframes
+    await pipeline.evaluate_with_openai(
+        project_meta={"title": "Video Demo", "members": []},
+        slide_pages=[],
+        transcript={"full_text": "Hello", "segments": []},
+        video_keyframes=keyframes,
+    )
+    openai_user_content = captured_payloads[1][1]["messages"][1]["content"]
+    assert isinstance(openai_user_content, list)
+    assert any(part.get("type") == "image_url" for part in openai_user_content)
+
+    # Audio-only fallback (no keyframes)
+    await pipeline.evaluate_with_openai(
+        project_meta={"title": "Audio Demo", "members": []},
+        slide_pages=[],
+        transcript={"full_text": "Hello", "segments": []},
+        video_keyframes=None,
+    )
+    audio_only_content = captured_payloads[2][1]["messages"][1]["content"]
+    assert isinstance(audio_only_content, str)
+    assert "Video Keyframes: (None" in audio_only_content
+
+
+@pytest.mark.asyncio
+async def test_evaluation_service_streams_video_to_disk(monkeypatch):
+    from pathlib import Path
+
+    mock_repo = MockEvaluationRepository()
+
+    class VideoMockFileRepository(FileRepository):
+        async def list_files_by_evaluation(self, evaluation_id: str, user_id: str):
+            return [
+                {
+                    "id": str(uuid4()),
+                    "evaluation_id": EVAL_ID,
+                    "user_id": USER_A_ID,
+                    "file_role": "VIDEO",
+                    "storage_path": "test/path/video.mp4",
+                    "original_filename": "talk.mp4",
+                }
+            ]
+
+    mock_file_repo = VideoMockFileRepository()
+    mock_transcriber = MockTranscriptionService()
+    captured = {}
+
+    class CapturingEvaluator(MockAIEvaluationPipeline):
+        async def evaluate_presentation(self, project_meta, slide_pages, transcript, **kwargs):
+            captured["video_keyframes"] = kwargs.get("video_keyframes")
+            return await super().evaluate_presentation(project_meta, slide_pages, transcript)
+
+    service = EvaluationService(
+        eval_repo=mock_repo,
+        file_repo=mock_file_repo,
+        transcriber=mock_transcriber,
+        evaluator=CapturingEvaluator(),
+    )
+
+    async def fake_download_to_path(storage_path: str, dest_path: Path) -> bool:
+        dest_path.write_bytes(b"fake-streamed-mp4")
+        return True
+
+    def fake_extract_audio(video_path: Path, output_audio_path: Path) -> Path:
+        assert video_path.exists()
+        output_audio_path.write_bytes(b"fake-mp3")
+        return output_audio_path
+
+    def fake_extract_keyframes(video_path: Path, **_kwargs):
+        assert video_path.exists()
+        return [{"timestamp_seconds": 0.0, "mime_type": "image/jpeg", "image_base64": "ZmFrZQ=="}]
+
+    monkeypatch.setattr(service, "download_file_to_path", fake_download_to_path)
+    monkeypatch.setattr("app.services.evaluation_service.extract_audio_from_video", fake_extract_audio)
+    monkeypatch.setattr("app.services.evaluation_service.extract_keyframes_from_video", fake_extract_keyframes)
+
+    await service.run_evaluation_pipeline(EVAL_ID, PROJECT_ID, USER_A_ID)
+
+    assert mock_repo.evaluations_db[EVAL_ID]["status"] in ("COMPLETED", "PARTIAL")
+    assert len(captured["video_keyframes"]) == 1

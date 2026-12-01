@@ -65,7 +65,9 @@ class EvaluationContextAssembler:
             ) or "None noted"
 
             evaluated_crit = [
-                f"* {cr.get('criterion_id')}: {cr.get('status')} - Score: {cr.get('score')}/5 ({cr.get('level')}). Reason: {cr.get('reason')}"
+                f"* {cr.get('criterion_id')}"
+                + (f" (Member: {cr['member_id']})" if cr.get("member_id") else "")
+                + f": {cr.get('status')} - Score: {cr.get('score')}/5 ({cr.get('level')}). Reason: {cr.get('reason')}"
                 for cr in criterion_results
             ]
             criteria_text = "\n".join(evaluated_crit) or "None"
@@ -98,7 +100,7 @@ Your role is to explain existing evaluation feedback, clarify evidence, suggest 
 1. Feedback-first, score-second. Emphasize constructive improvement and student confidence.
 2. Grounded answers only: Explain findings based STRICTLY on the actual evaluation report, transcript, and slide evidence provided below.
 3. NEVER invent or hallucinate timestamps, quotes, slide numbers, or scores not present in the context.
-4. If the user asks about something not evaluated or missing from the evidence (e.g. eye contact, posture, unrecorded segments), explicitly say that it was not evaluated or is absent from the recorded data.
+4. If the user asks about visual delivery cues (eye contact, hand gestures, posture) or other details, answer strictly from the `AUDIENCE_ENGAGEMENT` findings, improvements, and timestamps in the report above. If the report indicates audio-only or no presenter visible (or no visual observation is present), explicitly state that visual delivery could not be observed from the uploaded media.
 5. In group presentations, distinguish between individual presenter findings and group-level findings.
 6. ACADEMIC INTEGRITY & COACHING BOUNDARIES (STRICT):
    - You are an educational presentation coach, NOT a ghostwriter or homework solver.

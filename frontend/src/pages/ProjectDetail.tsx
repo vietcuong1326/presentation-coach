@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { api, ProjectData, UploadedFileResponse, EvaluationListItem } from '../api/client'
+import {
+  compressVideoIfNeeded,
+  COMPRESSION_THRESHOLD_BYTES,
+  MAX_UPLOAD_BYTES,
+  CompressionStage,
+} from '../lib/videoCompressor'
 import { AppHeader } from '../components/AppHeader'
 import { EvaluationStatusBadge, PresentationTypeBadge } from '../components/StatusBadge'
 import {
@@ -38,6 +44,9 @@ export default function ProjectDetail() {
 
   const [mediaFile, setMediaFile] = useState<UploadedFileResponse | null>(null)
   const [uploadingMedia, setUploadingMedia] = useState(false)
+  const [compressStage, setCompressStage] = useState<CompressionStage | null>(null)
+  const [compressProgress, setCompressProgress] = useState<number | null>(null)
+  const [mediaNotice, setMediaNotice] = useState('')
   const [mediaError, setMediaError] = useState('')
 
   const [startingEval, setStartingEval] = useState(false)
@@ -115,15 +124,46 @@ export default function ProjectDetail() {
     if (!file || !token || !projectId) return
 
     setMediaError('')
+    setMediaNotice('')
+    setCompressStage(null)
+    setCompressProgress(null)
     setUploadingMedia(true)
     try {
       const ext = file.name.split('.').pop()?.toLowerCase()
       const role = ext === 'mp4' ? 'VIDEO' : 'AUDIO'
-      const res = await api.uploadProjectFile(token, projectId, file, role)
+
+      let fileToUpload = file
+      if (role === 'AUDIO') {
+        if (file.size > MAX_UPLOAD_BYTES) {
+          throw new Error('Audio file exceeds maximum limit of 50MB.')
+        }
+      } else {
+        if (file.size > COMPRESSION_THRESHOLD_BYTES) {
+          setCompressStage('loading')
+          setCompressProgress(0)
+        }
+        const { file: preparedFile, wasCompressed } = await compressVideoIfNeeded(
+          file,
+          (pct) => setCompressProgress(pct),
+          (stage) => setCompressStage(stage)
+        )
+        fileToUpload = preparedFile
+        if (wasCompressed) {
+          const origMb = (file.size / (1024 * 1024)).toFixed(1)
+          const compMb = (preparedFile.size / (1024 * 1024)).toFixed(1)
+          setMediaNotice(`Compressed video from ${origMb}MB to ${compMb}MB`)
+        }
+        setCompressStage(null)
+        setCompressProgress(null)
+      }
+
+      const res = await api.uploadProjectFile(token, projectId, fileToUpload, role)
       setMediaFile(res)
     } catch (err: any) {
       setMediaError(err.message || 'Failed to upload audio/video file')
     } finally {
+      setCompressStage(null)
+      setCompressProgress(null)
       setUploadingMedia(false)
     }
   }
@@ -303,7 +343,9 @@ export default function ProjectDetail() {
                 </div>
                 <div>
                   <h2 className="font-semibold text-slate-900 text-sm">Audio / Video</h2>
-                  <p className="text-xs text-slate-400">MP3, WAV, M4A, MP4 · Max 50MB</p>
+                  <p className="text-xs text-slate-400">
+                    MP3, WAV, M4A (max 50MB) · MP4 (auto-compressed up to 500MB)
+                  </p>
                 </div>
               </div>
 
@@ -322,13 +364,16 @@ export default function ProjectDetail() {
             )}
 
             {mediaFile ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
                 <p className="text-sm font-semibold text-slate-800 truncate">
                   {mediaFile.original_filename}
                 </p>
                 <p className="text-xs text-slate-400">
                   {(mediaFile.size_bytes / (1024 * 1024)).toFixed(2)} MB · {mediaFile.file_role}
                 </p>
+                {mediaNotice && (
+                  <p className="text-xs text-emerald-700 font-medium">{mediaNotice}</p>
+                )}
               </div>
             ) : (
               <label className="border-2 border-dashed border-slate-300 hover:border-purple-500 rounded-xl p-8 flex flex-col items-center justify-center gap-2 cursor-pointer transition bg-slate-50/50 hover:bg-purple-50/20">
@@ -345,8 +390,22 @@ export default function ProjectDetail() {
                   <Upload className="w-7 h-7 text-slate-400" />
                 )}
                 <p className="text-xs font-semibold text-slate-700">
-                  {uploadingMedia ? 'Uploading media...' : 'Click to upload audio or video'}
+                  {compressStage === 'loading'
+                    ? 'Loading video compressor (~30MB, first time only)...'
+                    : compressProgress !== null
+                    ? `Compressing video in browser... ${compressProgress}%`
+                    : uploadingMedia
+                    ? 'Uploading media...'
+                    : 'Click to upload audio or video'}
                 </p>
+                {compressProgress !== null && (
+                  <div className="w-full max-w-xs h-2 bg-slate-200 rounded-full overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-purple-600 transition-all duration-200"
+                      style={{ width: `${compressProgress}%` }}
+                    />
+                  </div>
+                )}
               </label>
             )}
           </div>

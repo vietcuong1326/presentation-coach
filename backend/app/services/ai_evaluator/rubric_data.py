@@ -147,7 +147,7 @@ RUBRIC_CRITERIA: List[Dict[str, Any]] = [
         "category": "ORAL_AND_ENGAGEMENT",
         "category_label": "II. Oral Presentation and Audience Engagement",
         "scope": "INDIVIDUAL",
-        "description": "Capturing and maintaining audience attention via questions, interactive prompts, and participation.",
+        "description": "Capturing and maintaining audience attention via questions, interactive prompts, and observable eye contact, hand gestures, and posture from video keyframes (when a presenter is visible).",
         "mvp_supported": True,
         "level_descriptors": {
             5: "The presentation effectively captures and maintains the audience's attention throughout. The presenters use a variety of engaging techniques, such as thought-provoking questions, interactive activities, and effective audience participation, creating a highly engaging and interactive experience.",

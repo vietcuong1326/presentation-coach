@@ -365,6 +365,12 @@ export default function EvaluationReport() {
                       {imp.scope === 'GROUP' ? <Users className="w-3 h-3" /> : <User className="w-3 h-3" />}
                       {imp.scope}
                     </span>
+
+                    {imp.member_id && (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {imp.member_id}
+                      </span>
+                    )}
                   </div>
 
                   <span className="text-xs font-medium text-slate-400">

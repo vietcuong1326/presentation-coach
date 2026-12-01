@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import tempfile
+from pathlib import Path
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 import httpx
@@ -11,7 +13,10 @@ from app.repositories.file_repository import file_repository, FileRepository
 from app.repositories.evaluation_repository import evaluation_repository, EvaluationRepository
 from app.services.file_processing.pdf_extractor import extract_text_from_pdf
 from app.services.file_processing.pptx_extractor import extract_text_from_pptx
-from app.services.file_processing.media_extractor import extract_audio_bytes_from_video
+from app.services.file_processing.media_extractor import (
+    extract_audio_from_video,
+    extract_keyframes_from_video,
+)
 from app.services.transcription.service import transcription_service, TranscriptionService
 from app.services.ai_evaluator.pipeline import ai_evaluation_pipeline, AIEvaluationPipeline
 from app.schemas.evaluation import EvaluationStatusResponse
@@ -43,6 +48,20 @@ class EvaluationService:
             if resp.status_code == 200:
                 return resp.content
             return b""
+
+    async def download_file_to_path(self, storage_path: str, dest_path: Path) -> bool:
+        """Streams a private file from Supabase storage directly to disk to avoid RAM spikes."""
+        dl_url = f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/presentations/{storage_path}"
+        headers = {"Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}"}
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            async with client.stream("GET", dl_url, headers=headers) as resp:
+                if resp.status_code != 200:
+                    return False
+                with dest_path.open("wb") as out_f:
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        if chunk:
+                            out_f.write(chunk)
+        return dest_path.exists() and dest_path.stat().st_size > 0
 
     async def start_evaluation(self, project_id: str, user_id: str) -> Dict[str, Any]:
         """Verifies ownership and initializes or retrieves the PENDING evaluation for this project."""
@@ -109,22 +128,32 @@ class EvaluationService:
                             "text": doc_bytes.decode("utf-8", errors="replace"),
                         })
 
-            # 4. Transcribe audio if media file present
+            # 4. Transcribe audio and extract video keyframes if media file present
             transcript_data = {"full_text": "", "segments": []}
+            video_keyframes: List[Dict[str, Any]] = []
             if media_file:
-                media_bytes = await self.get_file_bytes(media_file["storage_path"])
-                if media_bytes:
-                    original_name = media_file["original_filename"]
-                    ext = original_name.split(".")[-1].lower()
+                original_name = media_file["original_filename"]
+                ext = original_name.split(".")[-1].lower()
+                is_video = media_file.get("file_role") == "VIDEO" or ext == "mp4"
 
-                    # Video in MVP is an audio source only: extract audio track to MP3
-                    if media_file.get("file_role") == "VIDEO" or ext == "mp4":
-                        audio_payload = extract_audio_bytes_from_video(media_bytes)
-                        audio_filename = "extracted_audio.mp3"
-                    else:
-                        audio_payload = media_bytes
-                        audio_filename = original_name
+                audio_payload = b""
+                audio_filename = original_name
 
+                if is_video:
+                    # Stream video to a single temporary file on disk (avoids holding full MP4 in RAM)
+                    with tempfile.TemporaryDirectory() as tmp_dir:
+                        video_path = Path(tmp_dir) / "input.mp4"
+                        audio_path = Path(tmp_dir) / "extracted_audio.mp3"
+                        downloaded = await self.download_file_to_path(media_file["storage_path"], video_path)
+                        if downloaded:
+                            extract_audio_from_video(video_path, audio_path)
+                            audio_payload = audio_path.read_bytes()
+                            audio_filename = "extracted_audio.mp3"
+                            video_keyframes = extract_keyframes_from_video(video_path)
+                else:
+                    audio_payload = await self.get_file_bytes(media_file["storage_path"])
+
+                if audio_payload:
                     transcript_res = await self.transcriber.transcribe_audio(
                         audio_bytes=audio_payload,
                         filename=audio_filename,
@@ -140,19 +169,16 @@ class EvaluationService:
                     )
 
             # 5. Run AI Evaluator Pipeline
+            eval_kwargs: Dict[str, Any] = {
+                "project_meta": project_meta,
+                "slide_pages": slide_pages,
+                "transcript": transcript_data,
+            }
             if supplementary_docs:
-                report = await self.evaluator.evaluate_presentation(
-                    project_meta=project_meta,
-                    slide_pages=slide_pages,
-                    transcript=transcript_data,
-                    supplementary_docs=supplementary_docs,
-                )
-            else:
-                report = await self.evaluator.evaluate_presentation(
-                    project_meta=project_meta,
-                    slide_pages=slide_pages,
-                    transcript=transcript_data,
-                )
+                eval_kwargs["supplementary_docs"] = supplementary_docs
+            if video_keyframes:
+                eval_kwargs["video_keyframes"] = video_keyframes
+            report = await self.evaluator.evaluate_presentation(**eval_kwargs)
 
             # 6. Save Analysis Report
             eval_count = report.evaluation_summary.evidence_coverage.evaluated_criteria

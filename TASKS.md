@@ -119,6 +119,45 @@ Mark tasks only after testing.
     -   Acceptance: `pytest` passes all unit/integration tests for Rubric
         v2.0 and `npm run build` succeeds without TypeScript errors.
 
+## Video Keyframe Analysis & Non-Verbal Engagement (Post-MVP)
+
+-   [x] V2-01 Update scope and rubric for observable non-verbal engagement (`AGENTS.md`, `AI_EVALUATION.md`, `RUBRIC_SPECIFICATION.md`, `rubric_data.py`).
+    -   Acceptance: `AUDIENCE_ENGAGEMENT` (criterion 8) covers observable
+        gestures, eye contact, and posture from sampled video keyframes;
+        face recognition and emotion/personality inference remain prohibited.
+-   [x] V2-02 Implement FFmpeg keyframe extraction with timestamps (`media_extractor.py`).
+    -   Acceptance: MP4 yields bounded, compressed JPEG keyframes with
+        timestamps; invalid/audio-only files are handled safely.
+-   [x] V2-03 Extend AI evaluation pipeline for multimodal video frames (`pipeline.py`, `evaluation_service.py`).
+    -   Acceptance: Gemini and OpenAI vision payloads include sampled
+        keyframes + timestamps; audio-only or slide-only screen recordings
+        without a visible presenter do not fabricate visual feedback.
+-   [x] V2-04 Map keyframes to `project_members` time ranges for `INDIVIDUAL` scoring.
+    -   Acceptance: group presentations attribute visual observations to the
+        matching member time range when unambiguous.
+-   [x] V2-05 Update Chat Coach context and frontend display for visual evidence.
+    -   Acceptance: Chat Coach answers questions about eye contact/gestures
+        grounded in report evidence and timestamps.
+-   [x] V2-06 Add unit tests for keyframe extraction and multimodal fallback.
+    -   Acceptance: `pytest` passes all tests including keyframe extraction
+        and audio-only/screen-recording fallback.
+
+## Large Video Support on Free Tier (Browser Compression & Streaming)
+
+-   [x] L2-01 Install `@ffmpeg/ffmpeg` & `@ffmpeg/util` and create `videoCompressor.ts`.
+    -   Acceptance: videos <= 48MB pass through untouched; videos > 48MB
+        compress in-browser to <= 50MB MP4 with progress callback; TypeScript
+        build passes.
+-   [x] L2-02 Integrate browser compression and progress UI into `ProjectDetail.tsx`.
+    -   Acceptance: shows compression progress (`%`) before upload, validates
+        raw input <= 500MB and compressed output <= 50MB.
+-   [x] L2-03 Switch backend video download and FFmpeg extraction to disk streaming.
+    -   Acceptance: `evaluation_service.py` streams video to a single temp
+        file on disk; `media_extractor.py` extracts audio and keyframes from
+        file `Path` without loading full MP4 into RAM.
+-   [x] L2-04 Add tests for disk-based streaming extraction and run full verification.
+    -   Acceptance: `pytest` and `npm run build` pass.
+
 ## Day 7 --- Deployment
 
 -   [ ] D7-01 Deploy FastAPI backend.

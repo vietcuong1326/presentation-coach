@@ -92,7 +92,7 @@ hướng dẫn cải thiện.
 ```powershell
 # Chạy từ thư mục gốc
 $env:PYTHONPATH="backend"
-.\backend\venv\Scripts\uvicorn app.main:app --reload --port 8000
+.\venv\Scripts\uvicorn app.main:app --reload --port 8000
 ```
 Backend chạy tại: `http://localhost:8000` (Swagger docs: `http://localhost:8000/api/docs`)
 
