@@ -144,16 +144,21 @@ class EvaluationService:
                     with tempfile.TemporaryDirectory() as tmp_dir:
                         video_path = Path(tmp_dir) / "input.mp4"
                         audio_path = Path(tmp_dir) / "extracted_audio.mp3"
+                        logger.info(f"[{evaluation_id}] Streaming video from storage to disk...")
                         downloaded = await self.download_file_to_path(media_file["storage_path"], video_path)
-                        if downloaded:
-                            extract_audio_from_video(video_path, audio_path)
-                            audio_payload = audio_path.read_bytes()
-                            audio_filename = "extracted_audio.mp3"
-                            video_keyframes = extract_keyframes_from_video(video_path)
+                        if not downloaded:
+                            raise Exception("Failed to download uploaded video from storage.")
+                        logger.info(f"[{evaluation_id}] Extracting audio & keyframes via FFmpeg...")
+                        await asyncio.to_thread(extract_audio_from_video, video_path, audio_path)
+                        audio_payload = audio_path.read_bytes()
+                        audio_filename = "extracted_audio.mp3"
+                        video_keyframes = await asyncio.to_thread(extract_keyframes_from_video, video_path)
                 else:
+                    logger.info(f"[{evaluation_id}] Downloading audio from storage...")
                     audio_payload = await self.get_file_bytes(media_file["storage_path"])
 
                 if audio_payload:
+                    logger.info(f"[{evaluation_id}] Transcribing audio ({len(audio_payload)} bytes)...")
                     transcript_res = await self.transcriber.transcribe_audio(
                         audio_bytes=audio_payload,
                         filename=audio_filename,

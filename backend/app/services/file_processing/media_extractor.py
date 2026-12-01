@@ -38,8 +38,10 @@ def extract_audio_from_video(video_path: Path, output_audio_path: Path) -> Path:
         "-y",               # Overwrite output
         "-i", str(video_path),
         "-vn",              # Disable video recording
+        "-ac", "1",         # Mono audio (optimal for speech-to-text)
+        "-ar", "16000",     # 16kHz sample rate
         "-acodec", "libmp3lame",
-        "-q:a", "2",        # High quality VBR audio
+        "-b:a", "48k",      # Compact 48kbps MP3 (~3.6MB per 10 min)
         str(output_audio_path),
     ]
 
