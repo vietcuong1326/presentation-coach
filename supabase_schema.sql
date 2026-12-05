@@ -219,6 +219,29 @@ USING (
 
 
 -- ========================================================
+-- PROJECT SHARES (Read-only sharing by email)
+-- ========================================================
+CREATE TABLE IF NOT EXISTS public.project_shares (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+    owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    shared_with_user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    shared_with_email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'VIEWER' CHECK (role IN ('VIEWER')),
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
+    UNIQUE (project_id, shared_with_user_id)
+);
+
+ALTER TABLE public.project_shares ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Owners can manage project shares" ON public.project_shares FOR ALL
+    USING (auth.uid() = owner_id)
+    WITH CHECK (auth.uid() = owner_id);
+
+CREATE POLICY "Recipients can view own shared records" ON public.project_shares FOR SELECT
+    USING (auth.uid() = shared_with_user_id);
+
+-- ========================================================
 -- SCHEMA & TABLE PERMISSIONS (GRANTS)
 -- ========================================================
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;

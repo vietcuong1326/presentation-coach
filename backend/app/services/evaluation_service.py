@@ -10,6 +10,10 @@ import httpx
 from app.core.config import settings
 from app.core.errors import AppException
 from app.repositories.project_repository import project_repository, ProjectRepository
+from app.repositories.project_share_repository import (
+    project_share_repository,
+    ProjectShareRepository,
+)
 from app.repositories.file_repository import file_repository, FileRepository
 from app.repositories.evaluation_repository import evaluation_repository, EvaluationRepository
 from app.services.file_processing.pdf_extractor import (
@@ -280,23 +284,33 @@ class EvaluationService:
         finally:
             self._active_evaluations.discard(evaluation_id)
 
-    async def get_evaluation_status(self, evaluation_id: str, user_id: str) -> EvaluationStatusResponse:
+    async def _get_readable_evaluation(self, evaluation_id: str, user_id: str) -> Dict[str, Any]:
         eval_row = await self.eval_repo.get_by_id(evaluation_id, user_id)
-        if not eval_row:
-            raise AppException(
-                code="RESOURCE_NOT_FOUND",
-                message="Evaluation not found or not owned by user.",
-                status_code=404,
-            )
+        if eval_row:
+            return eval_row
+        raw_eval = await self.eval_repo.get_by_id_raw(evaluation_id)
+        if raw_eval and await project_share_repository.is_shared_with_user(
+            str(raw_eval["project_id"]), user_id
+        ):
+            return raw_eval
+        raise AppException(
+            code="RESOURCE_NOT_FOUND",
+            message="Evaluation not found or not accessible by user.",
+            status_code=404,
+        )
+
+    async def get_evaluation_status(self, evaluation_id: str, user_id: str) -> EvaluationStatusResponse:
+        eval_row = await self._get_readable_evaluation(evaluation_id, user_id)
         return EvaluationStatusResponse(**eval_row)
 
     async def get_latest_report(self, evaluation_id: str, user_id: str) -> Dict[str, Any]:
-        report_row = await self.eval_repo.get_latest_report(evaluation_id, user_id)
+        eval_row = await self._get_readable_evaluation(evaluation_id, user_id)
+        owner_id = str(eval_row["user_id"])
+        report_row = await self.eval_repo.get_latest_report(evaluation_id, owner_id)
         if not report_row:
-            eval_row = await self.get_evaluation_status(evaluation_id, user_id)
-            if eval_row.status in ("PENDING", "PROCESSING"):
+            if eval_row.get("status") in ("PENDING", "PROCESSING"):
                 return {
-                    "status": eval_row.status,
+                    "status": eval_row["status"],
                     "message": "Evaluation is currently processing. Please check back shortly.",
                 }
             raise AppException(
@@ -323,12 +337,15 @@ class EvaluationService:
     async def list_project_evaluations(self, project_id: str, user_id: str) -> List[Dict[str, Any]]:
         project = await self.proj_repo.get_by_id(project_id, user_id)
         if not project:
+            if await project_share_repository.is_shared_with_user(project_id, user_id):
+                project = await self.proj_repo.get_by_id_raw(project_id)
+        if not project:
             raise AppException(
                 code="RESOURCE_NOT_FOUND",
-                message="Project not found or not owned by user.",
+                message="Project not found or not accessible by user.",
                 status_code=404,
             )
-        evals = await self.eval_repo.list_by_project(project_id, user_id)
+        evals = await self.eval_repo.list_by_project(project_id, str(project.user_id))
         successful_evals = [e for e in evals if e.get("status") in ("COMPLETED", "PARTIAL")]
         results = []
         for e in successful_evals:
@@ -339,9 +356,9 @@ class EvaluationService:
         return results
 
     async def get_transcript(self, evaluation_id: str, user_id: str) -> Dict[str, Any]:
-        """Verify ownership before returning transcript so unauthorized callers receive 404."""
-        await self.get_evaluation_status(evaluation_id, user_id)
-        transcript = await self.eval_repo.get_transcript(evaluation_id, user_id)
+        """Verify read access before returning transcript so unauthorized callers receive 404."""
+        eval_row = await self._get_readable_evaluation(evaluation_id, user_id)
+        transcript = await self.eval_repo.get_transcript(evaluation_id, str(eval_row["user_id"]))
         if not transcript:
             return {"transcript": None}
         return transcript

@@ -52,6 +52,16 @@ class EvaluationRepository:
                 return rows[0] if rows else None
             return None
 
+    async def get_by_id_raw(self, evaluation_id: str) -> Optional[Dict[str, Any]]:
+        url = f"{self.base_url}/rest/v1/evaluations"
+        params = {"id": f"eq.{evaluation_id}"}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, params=params, headers=self.headers)
+            if resp.status_code == 200:
+                rows = resp.json()
+                return rows[0] if rows else None
+            return None
+
     async def list_by_user(self, user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/rest/v1/evaluations"
         params = {

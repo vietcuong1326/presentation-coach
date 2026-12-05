@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Optional
 from app.core.config import settings
 from app.core.errors import AppException
 from app.repositories.project_repository import project_repository, ProjectRepository
+from app.repositories.project_share_repository import project_share_repository
 from app.repositories.file_repository import file_repository, FileRepository
 from app.repositories.evaluation_repository import evaluation_repository, EvaluationRepository
 from app.services.file_processing.pdf_extractor import extract_text_from_pdf
@@ -171,37 +172,45 @@ class FileService:
             )
         return results
 
-    async def list_project_files(self, project_id: str, user_id: str) -> List[FileMetadataResponse]:
+    async def _get_readable_project(self, project_id: str, user_id: str):
         project = await self.proj_repo.get_by_id(project_id, user_id)
+        if not project and await project_share_repository.is_shared_with_user(project_id, user_id):
+            project = await self.proj_repo.get_by_id_raw(project_id)
         if not project:
             raise AppException(
                 code="RESOURCE_NOT_FOUND",
-                message="Project not found or not owned by user.",
+                message="Project not found or not accessible by user.",
                 status_code=404,
             )
-        records = await self.repo.list_latest_project_files(project_id, user_id)
-        return await self._build_file_responses(records, str(project.id), str(project.user_id))
+        return project
+
+    async def list_project_files(self, project_id: str, user_id: str) -> List[FileMetadataResponse]:
+        project = await self._get_readable_project(project_id, user_id)
+        owner_id = str(project.user_id)
+        records = await self.repo.list_latest_project_files(project_id, owner_id)
+        return await self._build_file_responses(records, str(project.id), owner_id)
 
     async def list_evaluation_files(self, evaluation_id: str, user_id: str) -> List[FileMetadataResponse]:
         evaluation = await self.eval_repo.get_by_id(evaluation_id, user_id)
         if not evaluation:
+            raw_eval = await self.eval_repo.get_by_id_raw(evaluation_id)
+            if raw_eval and await project_share_repository.is_shared_with_user(
+                str(raw_eval["project_id"]), user_id
+            ):
+                evaluation = raw_eval
+        if not evaluation:
             raise AppException(
                 code="RESOURCE_NOT_FOUND",
-                message="Evaluation not found or not owned by user.",
+                message="Evaluation not found or not accessible by user.",
                 status_code=404,
             )
-        records = await self.repo.list_files_by_evaluation(evaluation_id, user_id)
-        return await self._build_file_responses(records, str(evaluation["project_id"]), user_id)
+        owner_id = str(evaluation["user_id"])
+        records = await self.repo.list_files_by_evaluation(evaluation_id, owner_id)
+        return await self._build_file_responses(records, str(evaluation["project_id"]), owner_id)
 
     async def get_file_slides_preview(self, project_id: str, file_id: str, user_id: str) -> List[SlideContent]:
-        project = await self.proj_repo.get_by_id(project_id, user_id)
-        if not project:
-            raise AppException(
-                code="RESOURCE_NOT_FOUND",
-                message="Project not found or not owned by user.",
-                status_code=404,
-            )
-        record = await self.repo.get_file_by_id(file_id, user_id)
+        project = await self._get_readable_project(project_id, user_id)
+        record = await self.repo.get_file_by_id(file_id, str(project.user_id))
         if not record or record.get("file_role") != "SLIDES":
             raise AppException(
                 code="RESOURCE_NOT_FOUND",

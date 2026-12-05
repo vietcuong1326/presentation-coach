@@ -74,6 +74,22 @@ class ProjectResponse(ProjectBase):
     user_id: UUID
     members: List[MemberResponse] = []
     warnings: List[str] = []
+    is_shared: bool = False
+    access_role: Literal["OWNER", "VIEWER"] = "OWNER"
     created_at: datetime
     updated_at: datetime
+
+
+class ProjectShareCreate(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+
+
+class ProjectShareResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    owner_id: UUID
+    shared_with_user_id: UUID
+    shared_with_email: str
+    role: Literal["VIEWER"] = "VIEWER"
+    created_at: datetime
 

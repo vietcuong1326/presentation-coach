@@ -52,8 +52,20 @@ export interface ProjectData extends ProjectInput {
   user_id: string
   members: (MemberInput & { id: string; project_id: string })[]
   warnings: string[]
+  is_shared?: boolean
+  access_role?: 'OWNER' | 'VIEWER'
   created_at: string
   updated_at: string
+}
+
+export interface ProjectShareData {
+  id: string
+  project_id: string
+  owner_id: string
+  shared_with_user_id: string
+  shared_with_email: string
+  role: 'VIEWER'
+  created_at: string
 }
 
 export interface SlideContent {
@@ -190,6 +202,7 @@ export const api = {
 
   // Projects API
   listProjects: (token: string) => apiFetch<ProjectData[]>('/api/projects', {}, token),
+  listSharedProjects: (token: string) => apiFetch<ProjectData[]>('/api/projects/shared', {}, token),
   createProject: (token: string, data: ProjectInput) => apiFetch<ProjectData>('/api/projects', {
     method: 'POST',
     body: JSON.stringify(data),
@@ -198,6 +211,17 @@ export const api = {
   deleteProject: (token: string, id: string) => apiFetch<{ status: string }>(`/api/projects/${id}`, {
     method: 'DELETE',
   }, token),
+  listProjectShares: (token: string, projectId: string) =>
+    apiFetch<ProjectShareData[]>(`/api/projects/${projectId}/shares`, {}, token),
+  shareProject: (token: string, projectId: string, email: string) =>
+    apiFetch<ProjectShareData>(`/api/projects/${projectId}/shares`, {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }, token),
+  revokeProjectShare: (token: string, projectId: string, shareId: string) =>
+    apiFetch<{ status: string; message: string }>(`/api/projects/${projectId}/shares/${shareId}`, {
+      method: 'DELETE',
+    }, token),
 
   // File Upload API
   uploadProjectFile: async (

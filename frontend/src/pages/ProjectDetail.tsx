@@ -10,6 +10,7 @@ import {
 } from '../lib/videoCompressor'
 import { AppHeader } from '../components/AppHeader'
 import { MaterialPreview } from '../components/MaterialPreview'
+import { ShareProjectModal } from '../components/ShareProjectModal'
 import { EvaluationStatusBadge, PresentationTypeBadge } from '../components/StatusBadge'
 import {
   Sparkles,
@@ -23,6 +24,7 @@ import {
   Clock,
   ChevronRight,
   History,
+  Share2,
   ArrowRight,
   MessageSquare,
   Trash2,
@@ -34,6 +36,7 @@ export default function ProjectDetail() {
   const navigate = useNavigate()
 
   const [project, setProject] = useState<ProjectData | null>(null)
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState('')
 
@@ -216,12 +219,36 @@ export default function ProjectDetail() {
         backTo="/dashboard"
         maxWidth="5xl"
         rightSlot={
-          <PresentationTypeBadge
-            type={project.presentation_type}
-            memberCount={project.presentation_type === 'GROUP' ? project.members.length : undefined}
-          />
+          <div className="flex items-center gap-2">
+            <PresentationTypeBadge
+              type={project.presentation_type}
+              memberCount={project.presentation_type === 'GROUP' ? project.members.length : undefined}
+            />
+            {project.access_role === 'VIEWER' ? (
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                Chỉ xem
+              </span>
+            ) : (
+              <button
+                onClick={() => setIsShareModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-lg hover:bg-blue-700 transition shadow-xs"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                Share
+              </button>
+            )}
+          </div>
         }
       />
+      {token && (
+        <ShareProjectModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+          projectId={project.id}
+          projectTitle={project.title}
+          token={token}
+        />
+      )}
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 mt-8 space-y-6">
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">

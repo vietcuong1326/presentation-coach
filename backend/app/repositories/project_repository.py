@@ -138,6 +138,71 @@ class ProjectRepository:
                 updated_at=item["updated_at"],
             )
 
+    async def get_by_id_raw(self, project_id: str) -> Optional[ProjectResponse]:
+        url = f"{self.base_url}/rest/v1/projects"
+        params = {
+            "id": f"eq.{project_id}",
+            "select": "*,members:project_members(*)",
+        }
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, params=params, headers=self.headers)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not data:
+                return None
+            item = data[0]
+            members = [MemberResponse(**m) for m in item.get("members", [])]
+            return ProjectResponse(
+                id=item["id"],
+                user_id=item["user_id"],
+                title=item["title"],
+                topic=item.get("topic"),
+                objectives=item.get("objectives"),
+                target_audience=item.get("target_audience"),
+                presentation_type=item["presentation_type"],
+                expected_duration_seconds=item.get("expected_duration_seconds"),
+                members=members,
+                created_at=item["created_at"],
+                updated_at=item["updated_at"],
+            )
+
+    async def list_by_ids(self, project_ids: List[str]) -> List[ProjectResponse]:
+        if not project_ids:
+            return []
+        url = f"{self.base_url}/rest/v1/projects"
+        ids_csv = ",".join(project_ids)
+        params = {
+            "id": f"in.({ids_csv})",
+            "select": "*,members:project_members(*)",
+            "order": "created_at.desc",
+        }
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, params=params, headers=self.headers)
+            if resp.status_code != 200:
+                return []
+            results = []
+            for item in resp.json():
+                members = [MemberResponse(**m) for m in item.get("members", [])]
+                results.append(
+                    ProjectResponse(
+                        id=item["id"],
+                        user_id=item["user_id"],
+                        title=item["title"],
+                        topic=item.get("topic"),
+                        objectives=item.get("objectives"),
+                        target_audience=item.get("target_audience"),
+                        presentation_type=item["presentation_type"],
+                        expected_duration_seconds=item.get("expected_duration_seconds"),
+                        members=members,
+                        is_shared=True,
+                        access_role="VIEWER",
+                        created_at=item["created_at"],
+                        updated_at=item["updated_at"],
+                    )
+                )
+            return results
+
     async def update(self, project_id: str, user_id: str, update_in: ProjectUpdate) -> Optional[ProjectResponse]:
         # 1. Check ownership
         existing = await self.get_by_id(project_id, user_id)

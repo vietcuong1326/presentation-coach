@@ -8,6 +8,7 @@ import {
   PlusCircle,
   AlertCircle,
   FileText,
+  Users,
   Trash2,
   Loader2,
   Calendar,
@@ -24,10 +25,13 @@ export default function Dashboard() {
   const [projects, setProjects] = useState<ProjectData[]>([])
   const [loadingProjects, setLoadingProjects] = useState(true)
   const [projectsError, setProjectsError] = useState('')
+  const [sharedProjects, setSharedProjects] = useState<ProjectData[]>([])
+  const [loadingShared, setLoadingShared] = useState(true)
+  const [sharedError, setSharedError] = useState('')
   const [evaluations, setEvaluations] = useState<EvaluationListItem[]>([])
   const [loadingEvals, setLoadingEvals] = useState(true)
   const [evalsError, setEvalsError] = useState('')
-  const [activeTab, setActiveTab] = useState<'projects' | 'history'>('projects')
+  const [activeTab, setActiveTab] = useState<'projects' | 'shared' | 'history'>('projects')
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deletingEvalId, setDeletingEvalId] = useState<string | null>(null)
 
@@ -59,9 +63,24 @@ export default function Dashboard() {
     }
   }
 
+  const loadSharedProjects = async () => {
+    if (!token) return
+    setLoadingShared(true)
+    setSharedError('')
+    try {
+      const data = await api.listSharedProjects(token)
+      setSharedProjects(data)
+    } catch (err: any) {
+      setSharedError(err.message || 'Failed to load shared projects.')
+    } finally {
+      setLoadingShared(false)
+    }
+  }
+
   useEffect(() => {
     if (token) {
       loadProjects()
+      loadSharedProjects()
       loadEvaluations()
     }
   }, [token])
@@ -131,6 +150,17 @@ export default function Dashboard() {
           >
             <FileText className="w-4 h-4" />
             Projects ({projects.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('shared')}
+            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition ${
+              activeTab === 'shared'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            Được chia sẻ với tôi ({sharedProjects.length})
           </button>
           <button
             onClick={() => setActiveTab('history')}
@@ -222,6 +252,62 @@ export default function Dashboard() {
                       <span className="font-medium text-blue-600 inline-flex items-center gap-1">
                         Open <ArrowRight className="w-3 h-3" />
                       </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'shared' && (
+          <div>
+            {loadingShared ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-10 text-center">
+                <p className="text-sm text-slate-500">Loading shared projects...</p>
+              </div>
+            ) : sharedError ? (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-6 text-center space-y-2">
+                <p className="text-sm font-medium text-rose-800">{sharedError}</p>
+                <button
+                  onClick={loadSharedProjects}
+                  className="px-3 py-1.5 bg-white border border-rose-200 text-rose-700 text-xs font-medium rounded-lg hover:bg-rose-50 transition"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : sharedProjects.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-12 text-center space-y-2">
+                <Users className="w-8 h-8 text-slate-300 mx-auto" />
+                <h2 className="text-base font-semibold text-slate-800">Chưa có dự án nào được chia sẻ</h2>
+                <p className="text-sm text-slate-500">
+                  Các dự án mà người khác chia sẻ với bạn sẽ xuất hiện ở đây (chế độ chỉ xem).
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {sharedProjects.map((proj) => (
+                  <div
+                    key={proj.id}
+                    onClick={() => navigate(`/projects/${proj.id}`)}
+                    className="bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300 hover:shadow-md transition cursor-pointer flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-semibold text-slate-900 line-clamp-2 leading-snug">
+                          {proj.title}
+                        </h3>
+                        <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                          Chỉ xem
+                        </span>
+                      </div>
+                      {proj.topic && (
+                        <p className="text-xs text-slate-500 line-clamp-2">{proj.topic}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-slate-500">
+                      <span>{proj.presentation_type === 'GROUP' ? 'Group' : 'Individual'}</span>
+                      <span>{new Date(proj.created_at).toLocaleDateString()}</span>
                     </div>
                   </div>
                 ))}
