@@ -72,6 +72,7 @@ export interface UploadedFileResponse {
   processing_status: string
   storage_path: string
   created_at: string
+  preview_url?: string | null
   extracted_slides?: SlideContent[]
 }
 
@@ -228,6 +229,12 @@ export const api = {
     }
     return response.json() as Promise<UploadedFileResponse>
   },
+  listProjectFiles: (token: string, projectId: string) =>
+    apiFetch<UploadedFileResponse[]>(`/api/projects/${projectId}/files`, {}, token),
+  getFileSlidesPreview: (token: string, projectId: string, fileId: string) =>
+    apiFetch<SlideContent[]>(`/api/projects/${projectId}/files/${fileId}/slides`, {}, token),
+  listEvaluationFiles: (token: string, evalId: string) =>
+    apiFetch<UploadedFileResponse[]>(`/api/evaluations/${evalId}/files`, {}, token),
 
   // Evaluations API
   createEvaluation: (token: string, projectId: string) => apiFetch<{ id: string; status: string }>(

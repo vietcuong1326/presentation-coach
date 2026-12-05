@@ -1,6 +1,6 @@
 from typing import Dict, Any, List
 
-RUBRIC_VERSION = "v2.0"
+RUBRIC_VERSION = "v2.1"
 
 RUBRIC_LEVELS: Dict[int, str] = {
     5: "EXCELLENT",
@@ -139,7 +139,7 @@ RUBRIC_CRITERIA: List[Dict[str, Any]] = [
             1: "Slides are extremely difficult to follow or visually inappropriate. There is little attention to layout, readability, or the effective use of visual materials.",
         },
     },
-    # II. ORAL PRESENTATION AND AUDIENCE ENGAGEMENT (8-11)
+    # II. ORAL PRESENTATION AND AUDIENCE ENGAGEMENT (8-12)
     {
         "id": "AUDIENCE_ENGAGEMENT",
         "number": 8,
@@ -147,7 +147,7 @@ RUBRIC_CRITERIA: List[Dict[str, Any]] = [
         "category": "ORAL_AND_ENGAGEMENT",
         "category_label": "II. Oral Presentation and Audience Engagement",
         "scope": "INDIVIDUAL",
-        "description": "Capturing and maintaining audience attention via questions, interactive prompts, and observable eye contact, hand gestures, and posture from video keyframes (when a presenter is visible).",
+        "description": "Capturing and maintaining audience attention through thought-provoking questions, interactive activities, and effective audience participation.",
         "mvp_supported": True,
         "level_descriptors": {
             5: "The presentation effectively captures and maintains the audience's attention throughout. The presenters use a variety of engaging techniques, such as thought-provoking questions, interactive activities, and effective audience participation, creating a highly engaging and interactive experience.",
@@ -206,6 +206,23 @@ RUBRIC_CRITERIA: List[Dict[str, Any]] = [
             3: "The quiz covers some important content but provides limited assessment of the audience's understanding. Some questions are too easy, repetitive, ambiguous, or insufficiently connected to the presentation.",
             2: "The quiz contains few relevant questions or is poorly designed. Several questions are unclear, overly simplistic, or unrelated to important presentation content.",
             1: "The quiz is missing, largely irrelevant, or inadequately constructed. Questions fail to assess the audience's understanding of the presentation.",
+        },
+    },
+    {
+        "id": "BODY_LANGUAGE",
+        "number": 12,
+        "name": "Body Language and Non-verbal Communication",
+        "category": "ORAL_AND_ENGAGEMENT",
+        "category_label": "II. Oral Presentation and Audience Engagement",
+        "scope": "INDIVIDUAL",
+        "description": "Observable eye contact, natural and purposeful gestures, open and confident posture, and facial expressions from video keyframes (when a presenter is visible).",
+        "mvp_supported": True,
+        "level_descriptors": {
+            5: "Speakers demonstrate confident and effective body language throughout the presentation. They maintain appropriate eye contact with the audience, use natural and purposeful gestures, maintain an open and confident posture, and display facial expressions that effectively reinforce their messages.",
+            4: "Speakers generally demonstrate confident body language. They maintain eye contact most of the time and use appropriate gestures and facial expressions, although these may occasionally be limited or slightly inconsistent.",
+            3: "Speakers demonstrate some appropriate non-verbal communication but use it inconsistently. Eye contact is limited, gestures are occasionally unnatural or repetitive, and posture or facial expressions do not always support the message effectively.",
+            2: "Speakers show limited awareness of body language. They rarely maintain eye contact, frequently look at their notes or slides, and display stiff posture, distracting gestures, or limited facial expressions.",
+            1: "Speakers demonstrate ineffective or inappropriate body language throughout the presentation. They avoid eye contact almost entirely, display closed or disengaged posture, and make little or no effective use of gestures or facial expressions, negatively affecting audience engagement.",
         },
     },
 ]

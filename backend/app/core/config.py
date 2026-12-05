@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     SUPABASE_JWT_SECRET: str = ""
 
     # Limits
-    MAX_SLIDE_SIZE_MB: int = 20
+    MAX_SLIDE_SIZE_MB: int = 50
     MAX_MEDIA_SIZE_MB: int = 50
     MAX_MEDIA_DURATION_SECONDS: int = 900
 

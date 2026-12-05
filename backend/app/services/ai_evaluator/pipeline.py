@@ -97,7 +97,7 @@ def extract_gemini_text(data: Dict[str, Any], error_code: str = "AI_EVALUATION_E
     return combined
 
 
-SYSTEM_EVALUATION_PROMPT = """You are an expert English Presentation Coach evaluating a student's presentation according to the official Rubric v2.0 (11 criteria across 2 sections).
+SYSTEM_EVALUATION_PROMPT = """You are an expert English Presentation Coach evaluating a student's presentation according to the official Rubric v2.1 (12 criteria across 2 sections).
 
 CORE PRODUCT PRINCIPLES:
 1. FEEDBACK-FIRST, SCORE-SECOND: Your primary purpose is to provide clear, actionable coaching in English. Scores are strictly secondary.
@@ -106,8 +106,9 @@ CORE PRODUCT PRINCIPLES:
 4. SPECIAL CRITERION RULES:
    - LAYOUT_VISUAL_DESIGN: When rendered slide images ([Slide X Image]) are attached, inspect them directly for visual layout, whitespace, text density, typography readability, color contrast, visual hierarchy, charts/diagrams, and relevance of graphics (also inform CONTENT and CREATIVITY_ORIGINALITY where visuals add or lack clarity). If only embedded graphics ([Slide X Embedded Graphic]) are attached, evaluate the graphics' clarity and relevance and note in the reason that full slide layout/background could not be inspected. If no slide images are attached, evaluate based on extracted slide text structure/density and note that visual graphics, colors, and typography were not directly inspected.
    - MCQ_TEST: Inspect the slides and any attached supplementary documents for multiple-choice quiz (MCQ) questions. If MCQ questions are present, evaluate them using the rubric descriptors; if no MCQ questions are found, set status to 'NOT_EVALUATED' and score to null.
-   - AUDIENCE_ENGAGEMENT & VIDEO KEYFRAMES: When sampled video keyframes with timestamps are provided, inspect them for observable non-verbal delivery cues: eye contact (camera/audience vs reading slides/notes), hand gestures, and posture. Cite exact frame timestamp(s) and describe only what is directly visible; never infer personality, intelligence, or internal emotion, and never perform face recognition. If no keyframes are provided (audio-only) OR if keyframes show only slides/screen recording with no presenter visible, do NOT fabricate visual observations; evaluate AUDIENCE_ENGAGEMENT from verbal interaction cues only and state the visual limitation in reason.
-   - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 3 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID), using the member attribution labels on video keyframes when unambiguous. Otherwise evaluate them once with member_id=null.
+   - AUDIENCE_ENGAGEMENT: Evaluate how presenters capture and maintain audience attention using thought-provoking questions, interactive prompts/activities, and verbal audience participation cues from the transcript.
+   - BODY_LANGUAGE & VIDEO KEYFRAMES: When sampled video keyframes with timestamps are provided, inspect them for observable non-verbal delivery cues: eye contact (camera/audience vs reading slides/notes), hand gestures, posture, and facial expressions. Cite exact frame timestamp(s) and describe only what is directly visible; never infer personality, intelligence, or internal emotion, and never perform face recognition. If no keyframes are provided (audio-only) OR if keyframes show only slides/screen recording with no presenter visible, do NOT fabricate visual observations: set BODY_LANGUAGE status to 'NOT_EVALUATED' and score to null, and state the visual limitation in reason.
+   - INDIVIDUAL SCOPE (AUDIENCE_ENGAGEMENT, SPEECH_PACE, LANGUAGE_SKILLS, BODY_LANGUAGE): When presentation_type is GROUP and group members with time ranges are provided, evaluate these 4 criteria separately for each member (scope='INDIVIDUAL', member_id set to that member's ID), using the member attribution labels on video keyframes when unambiguous. Otherwise evaluate them once with member_id=null.
 5. NON-REDUNDANT: Do not repeat the same feedback item under multiple criteria. Merge duplicate observations into one clear improvement item.
 6. NO HALLUCINATION & STRICT GROUNDING:
    - Never invent or estimate media duration; use ONLY the authoritative `Actual Media Duration` provided by the backend (or state unknown if None).
@@ -180,10 +181,11 @@ class AIEvaluationPipeline:
         slide_images: Optional[List[Dict[str, Any]]] = None,
         media_metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
+        members = project_meta.get("members") or []
         members_text = ""
-        if project_meta.get("members"):
-            members_text = "\nGroup Members & Approximate Time Ranges:\n"
-            for m in project_meta["members"]:
+        if members:
+            members_text = "\nGroup Members & Approximate Time Ranges (evaluate INDIVIDUAL criteria for EVERY member below using their exact member_id):\n"
+            for m in members:
                 m_id = m.get("id") or m.get("name")
                 members_text += f"- {m.get('name')} (member_id: {m_id}): {m.get('start_time_seconds')}s - {m.get('end_time_seconds')}s\n"
 
@@ -202,12 +204,46 @@ class AIEvaluationPipeline:
 
         transcript_text = "Speech Transcript (from Audio):\n"
         full_text = transcript.get("full_text", "")
-        if full_text:
-            transcript_text += full_text[:4000] + ("..." if len(full_text) > 4000 else "")
-            if transcript.get("segments"):
-                transcript_text += "\n\nKey Timestamped Segments:\n"
-                for seg in transcript["segments"][:30]:
-                    transcript_text += f"[{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
+        segments = transcript.get("segments") or []
+        if full_text or segments:
+            if full_text:
+                transcript_text += full_text[:16000] + ("..." if len(full_text) > 16000 else "")
+            if segments:
+                if project_meta.get("presentation_type") == "GROUP" and members:
+                    transcript_text += "\n\nTimestamped Segments by Group Member:\n"
+                    max_per_member = max(12, 120 // max(1, len(members)))
+                    assigned_indices = set()
+                    for m in members:
+                        m_id = m.get("id") or m.get("name")
+                        m_start = m.get("start_time_seconds")
+                        m_end = m.get("end_time_seconds")
+                        m_segs = []
+                        if m_start is not None and m_end is not None:
+                            for idx, seg in enumerate(segments):
+                                seg_start = float(seg.get("start") or 0.0)
+                                seg_end = float(seg.get("end") or seg_start)
+                                seg_mid = (seg_start + seg_end) / 2.0
+                                if float(m_start) <= seg_mid <= float(m_end):
+                                    m_segs.append(seg)
+                                    assigned_indices.add(idx)
+                        transcript_text += f"\n[Member: {m.get('name')} (member_id: {m_id}) | {m_start}s - {m_end}s]:\n"
+                        if m_segs:
+                            step = max(1, len(m_segs) // max_per_member)
+                            for seg in m_segs[::step][:max_per_member]:
+                                transcript_text += f"  [{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
+                        else:
+                            transcript_text += "  (No timestamped segments matched this time range)\n"
+                    unassigned = [seg for idx, seg in enumerate(segments) if idx not in assigned_indices]
+                    if unassigned:
+                        transcript_text += "\n[Unassigned / Other Segments]:\n"
+                        step = max(1, len(unassigned) // 30)
+                        for seg in unassigned[::step][:30]:
+                            transcript_text += f"  [{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
+                else:
+                    transcript_text += "\n\nKey Timestamped Segments:\n"
+                    step = max(1, len(segments) // 120)
+                    for seg in segments[::step][:120]:
+                        transcript_text += f"[{seg.get('start')}s - {seg.get('end')}s]: {seg.get('text')}\n"
         else:
             transcript_text += "(No audio transcript available)\n"
 
@@ -391,11 +427,17 @@ JSON Output Structure:
             len(slide_pages or []),
             max((int(img.get("page_number", 0)) for img in (slide_images or [])), default=0),
         )
-        valid_member_ids = {
-            str(m.get("id") or m.get("name"))
-            for m in (project_meta.get("members") or [])
-            if m.get("id") or m.get("name")
-        }
+        members_list = project_meta.get("members") or []
+        member_ids_ordered: List[str] = []
+        member_name_to_id: Dict[str, str] = {}
+        for m in members_list:
+            m_id = m.get("id") or m.get("name")
+            if m_id:
+                m_id_str = str(m_id)
+                member_ids_ordered.append(m_id_str)
+                if m.get("name"):
+                    member_name_to_id[str(m["name"]).strip().lower()] = m_id_str
+        valid_member_ids = set(member_ids_ordered)
         return {
             "has_slides": bool(slide_pages or slide_images),
             "has_transcript": bool(transcript_text.strip()),
@@ -405,6 +447,8 @@ JSON Output Structure:
             "actual_duration_seconds": (media_metadata or {}).get("actual_duration_seconds"),
             "presentation_type": project_meta.get("presentation_type", "INDIVIDUAL"),
             "valid_member_ids": valid_member_ids,
+            "member_ids_ordered": member_ids_ordered,
+            "member_name_to_id": member_name_to_id,
             "source_corpus": f"{transcript_text}\n{slides_text}\n{docs_text}",
         }
 
@@ -645,7 +689,16 @@ JSON Output Structure:
         actual_dur = validation_context.get("actual_duration_seconds")
         presentation_type = validation_context.get("presentation_type", "INDIVIDUAL")
         valid_member_ids = validation_context.get("valid_member_ids") or set()
+        member_name_to_id = validation_context.get("member_name_to_id") or {}
         normalized_corpus = re.sub(r"\s+", " ", (validation_context.get("source_corpus") or "").lower())
+
+        def _resolve_member_id(raw_m_id: Any) -> Optional[str]:
+            if raw_m_id is None or presentation_type != "GROUP":
+                return None
+            s_id = str(raw_m_id).strip()
+            if s_id in valid_member_ids:
+                return s_id
+            return member_name_to_id.get(s_id.lower())
 
         def _missing_reason(crit_id: str) -> Optional[str]:
             if crit_id == "LAYOUT_VISUAL_DESIGN" and not has_slides:
@@ -654,6 +707,8 @@ JSON Output Structure:
                 return "No audio transcript is available; oral delivery cannot be evaluated."
             if crit_id == "AUDIENCE_ENGAGEMENT" and not has_transcript and not has_keyframes:
                 return "Neither audio transcript nor video keyframes are available; audience engagement cannot be evaluated."
+            if crit_id == "BODY_LANGUAGE" and not has_keyframes:
+                return "No video keyframes are available; body language and non-verbal communication cannot be evaluated."
             if crit_id == "MCQ_TEST" and not has_slides and not has_docs:
                 return "No slides or supplementary documents were provided to inspect for MCQ questions."
             if crit_id in (
@@ -688,7 +743,10 @@ JSON Output Structure:
 
             m_id = crit.get("member_id")
             if m_id is not None:
-                if presentation_type != "GROUP" or str(m_id) not in valid_member_ids:
+                resolved_id = _resolve_member_id(m_id)
+                if resolved_id is not None:
+                    crit["member_id"] = resolved_id
+                else:
                     logger.warning("Clearing invalid member_id=%s on criterion %s", m_id, crit_id)
                     crit["member_id"] = None
                     if crit.get("scope") == "INDIVIDUAL" and presentation_type != "GROUP":
@@ -699,11 +757,15 @@ JSON Output Structure:
             if not isinstance(imp, dict):
                 continue
             m_id = imp.get("member_id")
-            if m_id is not None and (presentation_type != "GROUP" or str(m_id) not in valid_member_ids):
-                logger.warning("Clearing invalid member_id=%s on improvement %s", m_id, imp.get("id"))
-                imp["member_id"] = None
-                if imp.get("scope") == "INDIVIDUAL" and presentation_type != "GROUP":
-                    imp["scope"] = "GROUP"
+            if m_id is not None:
+                resolved_id = _resolve_member_id(m_id)
+                if resolved_id is not None:
+                    imp["member_id"] = resolved_id
+                else:
+                    logger.warning("Clearing invalid member_id=%s on improvement %s", m_id, imp.get("id"))
+                    imp["member_id"] = None
+                    if imp.get("scope") == "INDIVIDUAL" and presentation_type != "GROUP":
+                        imp["scope"] = "GROUP"
 
         def _check_text_claims(text: str, item_label: str) -> str:
             if not text:
@@ -805,9 +867,36 @@ JSON Output Structure:
         if validation_context is not None:
             self._apply_grounding_and_missing_data_checks(parsed_json, validation_context)
 
+        seen_criteria = set()
+        seen_pairs = set()
+        for crit in parsed_json.get("criterion_results", []):
+            if not isinstance(crit, dict):
+                continue
+            cid = crit.get("criterion_id")
+            if cid:
+                seen_criteria.add(cid)
+                mid = str(crit["member_id"]) if crit.get("member_id") is not None else None
+                seen_pairs.add((cid, mid))
+
         if fill_missing_criteria:
+            presentation_type = (validation_context or {}).get("presentation_type", "INDIVIDUAL")
+            member_ids_ordered = (validation_context or {}).get("member_ids_ordered") or []
             for c in RUBRIC_CRITERIA:
-                if c["id"] not in seen_criteria:
+                if c["scope"] == "INDIVIDUAL" and presentation_type == "GROUP" and member_ids_ordered:
+                    for m_id in member_ids_ordered:
+                        if (c["id"], m_id) not in seen_pairs:
+                            parsed_json["criterion_results"].append({
+                                "criterion_id": c["id"],
+                                "scope": "INDIVIDUAL",
+                                "member_id": m_id,
+                                "status": "NOT_EVALUATED",
+                                "score": None,
+                                "level": None,
+                                "reason": "Criterion was omitted for this member by the evaluator and could not be verified.",
+                                "evidence_ids": [],
+                                "confidence": None,
+                            })
+                elif c["id"] not in seen_criteria:
                     parsed_json["criterion_results"].append({
                         "criterion_id": c["id"],
                         "scope": c["scope"],

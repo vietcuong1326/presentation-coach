@@ -90,6 +90,18 @@ class MockFileRepository(FileRepository):
         self.files_db.append(rec)
         return rec
 
+    async def list_latest_project_files(self, project_id: str, user_id: str):
+        return [f for f in self.files_db if f["user_id"] == user_id]
+
+    async def create_signed_url(self, storage_path: str, expires_in: int = 3600):
+        return f"https://signed.example.test/{storage_path}?token=abc"
+
+    async def get_file_by_id(self, file_id: str, user_id: str):
+        return next((f for f in self.files_db if str(f["id"]) == str(file_id) and f["user_id"] == user_id), None)
+
+    async def download_from_storage(self, storage_path: str) -> bytes:
+        return self.storage.get(storage_path, b"")
+
 
 @pytest.fixture(autouse=True)
 def setup_mock_services(monkeypatch):
@@ -388,3 +400,73 @@ def test_pptx_image_extraction_libreoffice_primary(monkeypatch):
     assert len(images) == 2
     assert images[0]["source"] == "rendered_page"
     assert images[1]["page_number"] == 2
+
+
+@pytest.mark.asyncio
+async def test_list_project_files_with_signed_url_and_ownership():
+    assert settings.MAX_SLIDE_SIZE_MB == 50
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        pptx_bytes = create_sample_pptx_bytes()
+        upload_res = await client.post(
+            f"/api/projects/{PROJECT_ID}/files",
+            data={"file_role": "SLIDES"},
+            files={"file": ("group_deck.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
+            headers=make_auth_header(USER_A_ID),
+        )
+        assert upload_res.status_code == 201
+        uploaded = upload_res.json()
+        assert uploaded["preview_url"].startswith("https://signed.example.test/")
+
+        list_res = await client.get(
+            f"/api/projects/{PROJECT_ID}/files",
+            headers=make_auth_header(USER_A_ID),
+        )
+        assert list_res.status_code == 200
+        items = list_res.json()
+        assert len(items) == 1
+        assert items[0]["original_filename"] == "group_deck.pptx"
+        assert items[0]["preview_url"].startswith("https://signed.example.test/")
+
+        slides_res = await client.get(
+            f"/api/projects/{PROJECT_ID}/files/{uploaded['id']}/slides",
+            headers=make_auth_header(USER_A_ID),
+        )
+        assert slides_res.status_code == 200
+        assert len(slides_res.json()) == 2
+
+        # Other user cannot list or preview
+        unauth_res = await client.get(
+            f"/api/projects/{PROJECT_ID}/files",
+            headers=make_auth_header(USER_B_ID),
+        )
+        assert unauth_res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_storage_upload_retries_on_timeout(monkeypatch):
+    import httpx
+    from app.repositories.file_repository import FileRepository
+
+    repo = FileRepository()
+    repo.base_url = "https://example.supabase.co"
+    repo.service_key = "test-service-key"
+    repo.headers = {"apikey": "test-service-key", "Authorization": "Bearer test-service-key"}
+
+    attempts = {"count": 0}
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "ok"):
+            self.status_code = status_code
+            self.text = text
+
+    async def fake_post(self, url, content=None, headers=None):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise httpx.TimeoutException("write timeout")
+        return FakeResp(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    result = await repo.upload_to_storage("u/p/video.mp4", b"video-bytes", "video/mp4")
+    assert result == "u/p/video.mp4"
+    assert attempts["count"] == 2

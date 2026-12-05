@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.core.errors import AppException
 from app.repositories.project_repository import project_repository, ProjectRepository
 from app.repositories.file_repository import file_repository, FileRepository
+from app.repositories.evaluation_repository import evaluation_repository, EvaluationRepository
 from app.services.file_processing.pdf_extractor import extract_text_from_pdf
 from app.services.file_processing.pptx_extractor import extract_text_from_pptx
 from app.schemas.file import FileMetadataResponse, SlideContent
@@ -17,9 +18,11 @@ class FileService:
         self,
         repo: FileRepository = file_repository,
         proj_repo: ProjectRepository = project_repository,
+        eval_repo: EvaluationRepository = evaluation_repository,
     ):
         self.repo = repo
         self.proj_repo = proj_repo
+        self.eval_repo = eval_repo
 
     def sanitize_filename(self, filename: str) -> str:
         # Keep alphanumeric, dot, dash, underscore
@@ -125,6 +128,8 @@ class FileService:
             size_bytes=size_bytes,
         )
 
+        preview_url = await self.repo.create_signed_url(record["storage_path"])
+
         return FileMetadataResponse(
             id=record["id"],
             project_id=project.id,
@@ -136,8 +141,82 @@ class FileService:
             processing_status=record["processing_status"],
             storage_path=record["storage_path"],
             created_at=record["created_at"],
+            preview_url=preview_url,
             extracted_slides=extracted_slides,
         )
+
+    async def _build_file_responses(
+        self,
+        records: List[Dict[str, Any]],
+        project_id: str,
+        user_id: str,
+    ) -> List[FileMetadataResponse]:
+        results: List[FileMetadataResponse] = []
+        for record in records:
+            preview_url = await self.repo.create_signed_url(record["storage_path"])
+            results.append(
+                FileMetadataResponse(
+                    id=record["id"],
+                    project_id=project_id,
+                    user_id=user_id,
+                    file_role=record["file_role"],
+                    original_filename=record["original_filename"],
+                    mime_type=record.get("mime_type"),
+                    size_bytes=record.get("size_bytes") or 0,
+                    processing_status=record.get("processing_status") or "UPLOADED",
+                    storage_path=record["storage_path"],
+                    created_at=record["created_at"],
+                    preview_url=preview_url,
+                )
+            )
+        return results
+
+    async def list_project_files(self, project_id: str, user_id: str) -> List[FileMetadataResponse]:
+        project = await self.proj_repo.get_by_id(project_id, user_id)
+        if not project:
+            raise AppException(
+                code="RESOURCE_NOT_FOUND",
+                message="Project not found or not owned by user.",
+                status_code=404,
+            )
+        records = await self.repo.list_latest_project_files(project_id, user_id)
+        return await self._build_file_responses(records, str(project.id), str(project.user_id))
+
+    async def list_evaluation_files(self, evaluation_id: str, user_id: str) -> List[FileMetadataResponse]:
+        evaluation = await self.eval_repo.get_by_id(evaluation_id, user_id)
+        if not evaluation:
+            raise AppException(
+                code="RESOURCE_NOT_FOUND",
+                message="Evaluation not found or not owned by user.",
+                status_code=404,
+            )
+        records = await self.repo.list_files_by_evaluation(evaluation_id, user_id)
+        return await self._build_file_responses(records, str(evaluation["project_id"]), user_id)
+
+    async def get_file_slides_preview(self, project_id: str, file_id: str, user_id: str) -> List[SlideContent]:
+        project = await self.proj_repo.get_by_id(project_id, user_id)
+        if not project:
+            raise AppException(
+                code="RESOURCE_NOT_FOUND",
+                message="Project not found or not owned by user.",
+                status_code=404,
+            )
+        record = await self.repo.get_file_by_id(file_id, user_id)
+        if not record or record.get("file_role") != "SLIDES":
+            raise AppException(
+                code="RESOURCE_NOT_FOUND",
+                message="Slide file not found or not owned by user.",
+                status_code=404,
+            )
+        ext = Path(record["original_filename"]).suffix.lower()
+        file_bytes = await self.repo.download_from_storage(record["storage_path"])
+        if ext == ".pdf":
+            raw_slides = extract_text_from_pdf(file_bytes)
+        elif ext == ".pptx":
+            raw_slides = extract_text_from_pptx(file_bytes)
+        else:
+            raw_slides = []
+        return [SlideContent(**s) for s in raw_slides]
 
 
 file_service = FileService()

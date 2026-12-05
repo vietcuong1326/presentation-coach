@@ -2,7 +2,9 @@ from typing import List
 from fastapi import APIRouter, Depends, BackgroundTasks, Query, status
 from app.core.security import AuthenticatedUser, get_current_user
 from app.schemas.evaluation import EvaluationCreateResponse, EvaluationStatusResponse, EvaluationListItem
+from app.schemas.file import FileMetadataResponse
 from app.services.evaluation_service import evaluation_service, EvaluationService
+from app.services.file_service import file_service, FileService
 
 router = APIRouter(tags=["evaluations"])
 
@@ -95,6 +97,15 @@ async def get_evaluation_transcript(
 ):
     """Return the transcript with timestamped segments."""
     return await service.get_transcript(evaluation_id, current_user.id)
+
+
+@router.get("/evaluations/{evaluation_id}/files", response_model=List[FileMetadataResponse])
+async def list_evaluation_files(
+    evaluation_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """List uploaded files associated with an evaluation, with signed preview URLs."""
+    return await file_service.list_evaluation_files(evaluation_id, current_user.id)
 
 
 @router.delete("/evaluations/{evaluation_id}")

@@ -427,8 +427,8 @@ async def test_gemini_transcription_and_evaluation_switch(monkeypatch):
 def test_rubric_v2_structure_and_prompt():
     from app.services.ai_evaluator.rubric_data import RUBRIC_CRITERIA, RUBRIC_LEVELS, RUBRIC_VERSION
 
-    assert RUBRIC_VERSION == "v2.0"
-    assert len(RUBRIC_CRITERIA) == 11
+    assert RUBRIC_VERSION == "v2.1"
+    assert len(RUBRIC_CRITERIA) == 12
     assert RUBRIC_LEVELS == {
         5: "EXCELLENT",
         4: "GOOD",
@@ -803,9 +803,9 @@ async def test_gemini_edge_cases_fences_empty_safety_rate_limit_and_missing_crit
         {"full_text": "Hello", "segments": []},
     )
     assert calls["count"] == 2
-    assert len(report.criterion_results) == 11
+    assert len(report.criterion_results) == 12
     assert report.evaluation_summary.evidence_coverage.evaluated_criteria == 1
-    assert report.evaluation_summary.evidence_coverage.not_evaluated_criteria == 10
+    assert report.evaluation_summary.evidence_coverage.not_evaluated_criteria == 11
 
 
 @pytest.mark.asyncio
@@ -942,6 +942,17 @@ def test_anti_hallucination_duration_missing_data_and_cross_checks(tmp_path):
             "confidence": 0.8,
         },
         {
+            "criterion_id": "BODY_LANGUAGE",
+            "scope": "INDIVIDUAL",
+            "member_id": "fake-member",
+            "status": "EVALUATED",
+            "score": 4,
+            "level": "GOOD",
+            "reason": "Natural gestures and eye contact.",
+            "evidence_ids": [],
+            "confidence": 0.8,
+        },
+        {
             "criterion_id": "CONTENT",
             "scope": "GROUP",
             "member_id": None,
@@ -972,9 +983,11 @@ def test_anti_hallucination_duration_missing_data_and_cross_checks(tmp_path):
     assert by_id["SPEECH_PACE"].status == "NOT_EVALUATED"
     assert by_id["SPEECH_PACE"].member_id is None
     assert by_id["AUDIENCE_ENGAGEMENT"].status == "NOT_EVALUATED"
+    assert by_id["BODY_LANGUAGE"].status == "NOT_EVALUATED"
+    assert by_id["BODY_LANGUAGE"].score is None
     assert by_id["CONTENT"].status == "NOT_EVALUATED"
     assert validated_empty.evaluation_summary.evidence_coverage.evaluated_criteria == 0
-    assert validated_empty.evaluation_summary.evidence_coverage.not_evaluated_criteria == 11
+    assert validated_empty.evaluation_summary.evidence_coverage.not_evaluated_criteria == 12
 
     # 6, 7, 11, 12. Cross-checks for fabricated quotes, out-of-range timestamps, slide refs, and speaker IDs
     raw_cross = make_valid_report_dict()
@@ -1005,3 +1018,83 @@ def test_anti_hallucination_duration_missing_data_and_cross_checks(tmp_path):
     with pytest.raises(AppException) as val_exc:
         pipeline._parse_and_validate_report(bad_score_report)
     assert val_exc.value.code == "AI_OUTPUT_VALIDATION_ERROR"
+
+
+def test_group_presentation_all_members_included_and_validated():
+    pipeline = AIEvaluationPipeline()
+    members = [
+        {"id": "mem-1", "name": "Alice", "start_time_seconds": 0, "end_time_seconds": 60},
+        {"id": "mem-2", "name": "Bob", "start_time_seconds": 60, "end_time_seconds": 120},
+        {"id": "mem-3", "name": "Charlie", "start_time_seconds": 120, "end_time_seconds": 180},
+        {"id": "mem-4", "name": "Diana", "start_time_seconds": 180, "end_time_seconds": 240},
+    ]
+    # 60 segments (15 per member, >4000 chars total) so members 3 & 4 fall past segments[:30] and full_text[:4000]
+    segments = []
+    for idx in range(60):
+        start = idx * 4.0
+        end = start + 3.5
+        speaker_tag = f"SPEAKER_{idx // 15 + 1}_UNIQUE_PHRASE_{idx}"
+        filler = " detailed explanation of presentation topic and supporting evidence"
+        segments.append({"start": start, "end": end, "text": f"{speaker_tag}{filler}"})
+    full_text = " ".join(s["text"] for s in segments)
+
+    project_meta = {
+        "title": "4-Member Group Talk",
+        "presentation_type": "GROUP",
+        "members": members,
+    }
+    prompt = pipeline.build_user_prompt(
+        project_meta=project_meta,
+        slide_pages=[{"page_number": 1, "text": "Group Slide"}],
+        transcript={"full_text": full_text, "segments": segments},
+    )
+    # All 4 speakers' transcript segments must reach the prompt
+    assert "SPEAKER_1_UNIQUE_PHRASE_0" in prompt
+    assert "SPEAKER_2_UNIQUE_PHRASE_15" in prompt
+    assert "SPEAKER_3_UNIQUE_PHRASE_30" in prompt
+    assert "SPEAKER_4_UNIQUE_PHRASE_45" in prompt
+
+    # Simulate LLM returning only 2 members (one by UUID, one by name) and omitting members 3 & 4
+    partial_group_report = make_valid_report_dict()
+    partial_group_report["criterion_results"] = [
+        {
+            "criterion_id": "SPEECH_PACE",
+            "scope": "INDIVIDUAL",
+            "member_id": "mem-1",
+            "status": "EVALUATED",
+            "score": 4,
+            "level": "GOOD",
+            "reason": "Steady pace.",
+            "evidence_ids": [],
+            "confidence": 0.8,
+        },
+        {
+            "criterion_id": "SPEECH_PACE",
+            "scope": "INDIVIDUAL",
+            "member_id": "Bob",  # name instead of UUID
+            "status": "EVALUATED",
+            "score": 4,
+            "level": "GOOD",
+            "reason": "Clear pacing.",
+            "evidence_ids": [],
+            "confidence": 0.8,
+        },
+    ]
+    ctx = pipeline._build_validation_context(
+        project_meta=project_meta,
+        slide_pages=[{"page_number": 1, "text": "Group Slide"}],
+        transcript={"full_text": full_text, "segments": segments},
+        media_metadata={"actual_duration_seconds": 240.0},
+    )
+    validated = pipeline._parse_and_validate_report(
+        partial_group_report, fill_missing_criteria=True, validation_context=ctx
+    )
+    speech_results = [c for c in validated.criterion_results if c.criterion_id == "SPEECH_PACE"]
+    speech_member_ids = {c.member_id for c in speech_results}
+    assert speech_member_ids == {"mem-1", "mem-2", "mem-3", "mem-4"}
+
+    # All 4 INDIVIDUAL criteria must exist for all 4 members (4 * 4 = 16)
+    individual_criteria = {"AUDIENCE_ENGAGEMENT", "SPEECH_PACE", "LANGUAGE_SKILLS", "BODY_LANGUAGE"}
+    for crit_id in individual_criteria:
+        m_ids = {c.member_id for c in validated.criterion_results if c.criterion_id == crit_id}
+        assert m_ids == {"mem-1", "mem-2", "mem-3", "mem-4"}

@@ -1,6 +1,7 @@
+from typing import List
 from fastapi import APIRouter, Depends, UploadFile, File, Form, status
 from app.core.security import AuthenticatedUser, get_current_user
-from app.schemas.file import FileMetadataResponse
+from app.schemas.file import FileMetadataResponse, SlideContent
 from app.services.file_service import file_service, FileService
 
 router = APIRouter(prefix="/projects", tags=["files"])
@@ -8,6 +9,27 @@ router = APIRouter(prefix="/projects", tags=["files"])
 
 def get_file_service() -> FileService:
     return file_service
+
+
+@router.get("/{project_id}/files", response_model=List[FileMetadataResponse])
+async def list_project_files(
+    project_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    service: FileService = Depends(get_file_service),
+):
+    """List latest uploaded files for a project with short-lived private signed URLs."""
+    return await service.list_project_files(project_id, current_user.id)
+
+
+@router.get("/{project_id}/files/{file_id}/slides", response_model=List[SlideContent])
+async def get_file_slides_preview(
+    project_id: str,
+    file_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    service: FileService = Depends(get_file_service),
+):
+    """Extract and return slide text preview for an uploaded slide file."""
+    return await service.get_file_slides_preview(project_id, file_id, current_user.id)
 
 
 @router.post("/{project_id}/files", response_model=FileMetadataResponse, status_code=status.HTTP_201_CREATED)

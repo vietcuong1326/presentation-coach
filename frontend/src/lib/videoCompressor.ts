@@ -2,7 +2,7 @@ import { FFmpeg } from '@ffmpeg/ffmpeg'
 import { fetchFile, toBlobURL } from '@ffmpeg/util'
 
 const MB = 1024 * 1024
-export const COMPRESSION_THRESHOLD_BYTES = 48 * MB
+export const COMPRESSION_THRESHOLD_BYTES = 15 * MB
 export const MAX_UPLOAD_BYTES = 50 * MB
 export const MAX_RAW_VIDEO_BYTES = 500 * MB
 
@@ -81,8 +81,9 @@ export interface CompressionResult {
 }
 
 /**
- * Compresses MP4 video in-browser when it exceeds 48MB so it fits under
- * Supabase Free tier's 50MB limit while keeping clear audio + 360p/5fps visual cues.
+ * Compresses MP4 video in-browser when it exceeds 15MB so uploads stay fast
+ * and well below Supabase Free tier's 50MB limit while keeping clear audio + 360p/5fps visual cues.
+ * If browser compression fails for a file already <= 50MB, safely falls back to the original file.
  */
 export async function compressVideoIfNeeded(
   file: File,
@@ -97,8 +98,16 @@ export async function compressVideoIfNeeded(
     return { file, wasCompressed: false }
   }
 
-  onStage?.('loading')
-  const ffmpeg = await getFFmpeg()
+  let ffmpeg: FFmpeg
+  try {
+    onStage?.('loading')
+    ffmpeg = await getFFmpeg()
+  } catch (err) {
+    if (file.size <= MAX_UPLOAD_BYTES) {
+      return { file, wasCompressed: false }
+    }
+    throw err
+  }
   onStage?.('compressing')
 
   const inputName = 'input.mp4'
@@ -154,6 +163,11 @@ export async function compressVideoIfNeeded(
       lastModified: Date.now(),
     })
     return { file: compressedFile, wasCompressed: true }
+  } catch (err) {
+    if (file.size <= MAX_UPLOAD_BYTES) {
+      return { file, wasCompressed: false }
+    }
+    throw err
   } finally {
     ffmpeg.off('progress', progressHandler)
     await ffmpeg.deleteFile(inputName).catch(() => undefined)

@@ -38,9 +38,10 @@ A score without explanation is not a successful evaluation.
   -----------------------------------------------------------------------
 
 For audio-only uploads or screen-only video recordings where no presenter
-is visible, do not fabricate visual/body-language observations; evaluate
+is visible, do not fabricate visual/body-language observations; mark
+`BODY_LANGUAGE` as `NOT_EVALUATED` (`score: null`), evaluate
 `AUDIENCE_ENGAGEMENT` from verbal interaction cues only (or mark
-`NOT_EVALUATED` if insufficient) and state the visual limitation.
+`NOT_EVALUATED` if insufficient), and state the visual limitation.
 
 ## 3. Pipeline
 
@@ -179,12 +180,13 @@ Use for shared artifact/performance (Section I & MCQ):
 -   Layout and Visual Design (`LAYOUT_VISUAL_DESIGN` — basic text-structure/density evaluation with visual-limitation note)
 -   Multiple-Choice Quiz (`MCQ_TEST` — evaluated only when MCQ questions are present in slides or attached files)
 
-### Individual-level (Rubric v2.0)
+### Individual-level (Rubric v2.1)
 
-Use when attributable evidence exists (Section II, criteria 8--10):
+Use when attributable evidence exists (Section II, criteria 8--10 & 12):
 -   Audience engagement (`AUDIENCE_ENGAGEMENT`)
 -   Speech Pace (`SPEECH_PACE`)
 -   Language Skills (`LANGUAGE_SKILLS`)
+-   Body Language and Non-verbal Communication (`BODY_LANGUAGE` — requires observable video keyframes with a visible presenter; otherwise `NOT_EVALUATED`)
 
 User-provided time ranges are approximate. Do not treat them as verified
 speaker identification. If cross-talk or overlap makes attribution

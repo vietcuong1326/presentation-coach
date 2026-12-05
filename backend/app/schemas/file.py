@@ -20,5 +20,6 @@ class FileMetadataResponse(BaseModel):
     processing_status: Literal["UPLOADED", "PROCESSED", "FAILED"] = "UPLOADED"
     storage_path: str
     created_at: datetime
+    preview_url: Optional[str] = None
     extracted_slides: Optional[List[SlideContent]] = None
 

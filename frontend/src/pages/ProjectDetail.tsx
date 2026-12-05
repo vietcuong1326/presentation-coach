@@ -9,6 +9,7 @@ import {
   CompressionStage,
 } from '../lib/videoCompressor'
 import { AppHeader } from '../components/AppHeader'
+import { MaterialPreview } from '../components/MaterialPreview'
 import { EvaluationStatusBadge, PresentationTypeBadge } from '../components/StatusBadge'
 import {
   Sparkles,
@@ -21,7 +22,6 @@ import {
   Loader2,
   Clock,
   ChevronRight,
-  Eye,
   History,
   ArrowRight,
   MessageSquare,
@@ -40,7 +40,6 @@ export default function ProjectDetail() {
   const [slideFile, setSlideFile] = useState<UploadedFileResponse | null>(null)
   const [uploadingSlide, setUploadingSlide] = useState(false)
   const [slideError, setSlideError] = useState('')
-  const [showSlidePreview, setShowSlidePreview] = useState(false)
 
   const [mediaFile, setMediaFile] = useState<UploadedFileResponse | null>(null)
   const [uploadingMedia, setUploadingMedia] = useState(false)
@@ -101,6 +100,15 @@ export default function ProjectDetail() {
       .finally(() => setLoading(false))
 
     loadProjectEvals()
+    api
+      .listProjectFiles(token, projectId)
+      .then((files) => {
+        const latestSlide = files.find((f) => f.file_role === 'SLIDES') || null
+        const latestMedia = files.find((f) => f.file_role === 'AUDIO' || f.file_role === 'VIDEO') || null
+        if (latestSlide) setSlideFile(latestSlide)
+        if (latestMedia) setMediaFile(latestMedia)
+      })
+      .catch((err) => console.error('Failed to load project files:', err))
   }, [token, projectId])
 
   const handleSlideUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -108,6 +116,10 @@ export default function ProjectDetail() {
     if (!file || !token || !projectId) return
 
     setSlideError('')
+    if (file.size > 50 * 1024 * 1024) {
+      setSlideError('Slide file exceeds maximum limit of 50MB.')
+      return
+    }
     setUploadingSlide(true)
     try {
       const res = await api.uploadProjectFile(token, projectId, file, 'SLIDES')
@@ -261,7 +273,7 @@ export default function ProjectDetail() {
                 </div>
                 <div>
                   <h2 className="font-semibold text-slate-900 text-sm">Slides</h2>
-                  <p className="text-xs text-slate-400">PDF or PPTX · Max 20MB</p>
+                  <p className="text-xs text-slate-400">PDF or PPTX · Max 50MB</p>
                 </div>
               </div>
 
@@ -281,37 +293,19 @@ export default function ProjectDetail() {
 
             {slideFile ? (
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-800 truncate">
-                      {slideFile.original_filename}
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      {(slideFile.size_bytes / 1024).toFixed(1)} KB · {slideFile.extracted_slides?.length || 0} slides
-                    </p>
-                  </div>
-
-                  {slideFile.extracted_slides && slideFile.extracted_slides.length > 0 && (
-                    <button
-                      onClick={() => setShowSlidePreview(!showSlidePreview)}
-                      className="inline-flex items-center gap-1 text-xs text-blue-600 font-medium hover:underline shrink-0"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      {showSlidePreview ? 'Hide' : 'Preview'}
-                    </button>
-                  )}
+                <MaterialPreview file={slideFile} token={token} compact />
+                <div className="pt-2 border-t border-slate-200 flex justify-end">
+                  <label className="text-xs text-slate-500 hover:text-blue-600 font-medium cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".pdf,.pptx"
+                      disabled={uploadingSlide}
+                      onChange={handleSlideUpload}
+                      className="hidden"
+                    />
+                    {uploadingSlide ? 'Uploading...' : 'Replace slide file'}
+                  </label>
                 </div>
-
-                {showSlidePreview && slideFile.extracted_slides && (
-                  <div className="max-h-48 overflow-y-auto space-y-2 pt-2 border-t border-slate-200 text-xs">
-                    {slideFile.extracted_slides.map((s) => (
-                      <div key={s.page_number} className="p-2.5 bg-white rounded-lg border border-slate-100">
-                        <span className="font-semibold text-slate-700">Slide {s.page_number}</span>
-                        <p className="text-slate-600 mt-0.5 whitespace-pre-wrap">{s.text || '(No text)'}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             ) : (
               <label className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-xl p-8 flex flex-col items-center justify-center gap-2 cursor-pointer transition bg-slate-50/50 hover:bg-blue-50/20">
@@ -364,16 +358,23 @@ export default function ProjectDetail() {
             )}
 
             {mediaFile ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                <p className="text-sm font-semibold text-slate-800 truncate">
-                  {mediaFile.original_filename}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {(mediaFile.size_bytes / (1024 * 1024)).toFixed(2)} MB · {mediaFile.file_role}
-                </p>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <MaterialPreview file={mediaFile} token={token} compact />
                 {mediaNotice && (
                   <p className="text-xs text-emerald-700 font-medium">{mediaNotice}</p>
                 )}
+                <div className="pt-2 border-t border-slate-200 flex justify-end">
+                  <label className="text-xs text-slate-500 hover:text-purple-600 font-medium cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".mp3,.wav,.m4a,.mp4"
+                      disabled={uploadingMedia}
+                      onChange={handleMediaUpload}
+                      className="hidden"
+                    />
+                    {uploadingMedia ? 'Uploading...' : 'Replace media file'}
+                  </label>
+                </div>
               </div>
             ) : (
               <label className="border-2 border-dashed border-slate-300 hover:border-purple-500 rounded-xl p-8 flex flex-col items-center justify-center gap-2 cursor-pointer transition bg-slate-50/50 hover:bg-purple-50/20">

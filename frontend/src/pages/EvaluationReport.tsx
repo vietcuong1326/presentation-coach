@@ -3,6 +3,7 @@ import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import ChatCoach from '../components/ChatCoach'
 import { AppHeader } from '../components/AppHeader'
+import { MaterialPreview } from '../components/MaterialPreview'
 import {
   api,
   AnalysisReportData,
@@ -12,6 +13,7 @@ import {
   StrengthItem,
   CriterionResult,
   PriorityAction,
+  UploadedFileResponse,
 } from '../api/client'
 import {
   Sparkles,
@@ -46,6 +48,7 @@ const RUBRIC_CRITERIA_META: Record<
   SPEECH_PACE: { number: 9, name: 'Speech Pace', section: 'II' },
   LANGUAGE_SKILLS: { number: 10, name: 'Language Skills', section: 'II' },
   MCQ_TEST: { number: 11, name: 'Multiple-Choice Quiz (MCQ Test)', section: 'II' },
+  BODY_LANGUAGE: { number: 12, name: 'Body Language and Non-verbal Communication', section: 'II' },
 }
 
 const RUBRIC_LEVEL_LABELS: Record<string, string> = {
@@ -67,6 +70,9 @@ export default function EvaluationReport() {
   const [errorMsg, setErrorMsg] = useState('')
   const [activeTab, setActiveTab] = useState<'ALL' | 'GROUP' | 'INDIVIDUAL'>('ALL')
   const [showRubricDetails, setShowRubricDetails] = useState(false)
+  const [submittedFiles, setSubmittedFiles] = useState<UploadedFileResponse[]>([])
+  const [showMaterials, setShowMaterials] = useState(false)
+  const [memberNameMap, setMemberNameMap] = useState<Record<string, string>>({})
   const [isChatOpen, setIsChatOpen] = useState(searchParams.get('chat') === 'open')
   const [chatPrompt, setChatPrompt] = useState<string | undefined>(undefined)
 
@@ -80,6 +86,19 @@ export default function EvaluationReport() {
     try {
       const statusRes = await api.getEvaluationStatus(token, evaluationId)
       setStatusData(statusRes)
+
+      if (statusRes.project_id) {
+        api
+          .getProject(token, statusRes.project_id)
+          .then((proj) => {
+            const map: Record<string, string> = {}
+            for (const m of proj.members || []) {
+              if (m.id) map[m.id] = m.name
+            }
+            setMemberNameMap(map)
+          })
+          .catch(() => {})
+      }
 
       if (statusRes.status === 'COMPLETED' || statusRes.status === 'PARTIAL') {
         const repRes = await api.getEvaluationReport(token, evaluationId)
@@ -98,6 +117,12 @@ export default function EvaluationReport() {
 
   useEffect(() => {
     fetchStatusAndReport()
+    if (token && evaluationId) {
+      api
+        .listEvaluationFiles(token, evaluationId)
+        .then((files) => setSubmittedFiles(files))
+        .catch(() => {})
+    }
   }, [token, evaluationId])
 
   useEffect(() => {
@@ -379,7 +404,7 @@ export default function EvaluationReport() {
 
                     {imp.member_id && (
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        {imp.member_id}
+                        {memberNameMap[imp.member_id] || imp.member_id}
                       </span>
                     )}
                   </div>
@@ -429,7 +454,46 @@ export default function EvaluationReport() {
           </div>
         </section>
 
-        {/* 5. Rubric Details (Secondary, collapsed by default) */}
+        {/* 5. Submitted Materials */}
+        {submittedFiles.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <button
+              onClick={() => setShowMaterials(!showMaterials)}
+              className="w-full p-5 sm:p-6 text-left flex items-center justify-between hover:bg-slate-50/70 transition"
+            >
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-xl bg-blue-50 text-blue-600">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-semibold text-slate-900 text-sm sm:text-base">
+                    Submitted Materials ({submittedFiles.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Review your uploaded slides, audio, or video for this evaluation
+                  </p>
+                </div>
+              </div>
+              {showMaterials ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showMaterials && (
+              <div className="p-5 sm:p-6 border-t border-slate-200 bg-slate-50/50 space-y-4">
+                {submittedFiles.map((f) => (
+                  <div key={f.id} className="p-4 rounded-xl bg-white border border-slate-200">
+                    <MaterialPreview file={f} token={token} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 6. Rubric Details (Secondary, collapsed by default) */}
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <button
             onClick={() => setShowRubricDetails(!showRubricDetails)}
@@ -496,7 +560,7 @@ export default function EvaluationReport() {
                               </span>
                               {c.member_id && (
                                 <span className="ml-1.5 px-2 py-0.5 rounded text-[11px] bg-indigo-50 text-indigo-700">
-                                  {c.member_id}
+                                  {memberNameMap[c.member_id] || c.member_id}
                                 </span>
                               )}
                               <p className="text-slate-500 mt-0.5">{c.reason}</p>
